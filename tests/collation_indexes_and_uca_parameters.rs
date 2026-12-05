@@ -604,17 +604,17 @@ mod uca {
     // ─── version ──────────────────────────────────────────────────────────
 
     /// "version: The version number of the UCA to be used": the data is UCA
-    /// 15.1.0; an earlier or equal version is honoured with it, a later one is
+    /// 18.0.0; an earlier or equal version is honoured with it, a later one is
     /// refused with `fallback=no` and ignored otherwise.
     #[test]
-    fn versions_up_to_15_1_are_honoured() {
-        for version in ["15.1.0", "15.1", "6.2.0", "9"] {
+    fn versions_up_to_18_0_are_honoured() {
+        for version in ["18.0.0", "18.0", "15.1.0", "15.1", "6.2.0", "9"] {
             assert_eq!(
                 cmp("a", "A", &format!("?version={version};fallback=no")),
                 -1
             );
         }
-        for version in ["15.1.1", "16.0", "nine"] {
+        for version in ["18.0.1", "19.0", "nine"] {
             assert_eq!(
                 error_code(&format!(
                     "compare('a', 'b', '{UCA}?version={version};fallback=no')"

@@ -97,8 +97,8 @@ impl<'a, 't> Transformation<'a, 't> {
     /// timezone as the implicit timezone — to every dynamic context it builds
     /// ([`set_clock`](Self::set_clock)). The implicit timezone is
     /// [`TransformOptions::implicit_timezone`](super::TransformOptions::implicit_timezone)
-    /// when the host set it — the engine then gives the current instant in that
-    /// timezone —, else the host's local offset at that instant.
+    /// when the host set it, else UTC — the engine gives the current instant
+    /// in that timezone.
     /// `None` only if the engine stops returning an `xs:dateTime`, in which
     /// case every evaluation keeps its own clock.
     fn clock(&self) -> &Option<(DateTimeValue, TimezoneOffset)> {

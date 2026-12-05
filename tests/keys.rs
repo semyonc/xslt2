@@ -917,7 +917,9 @@ fn values_without_a_timezone_match_exactly_as_eq_says() {
 
 /// durations compare by (months, seconds) whatever their type and
 /// spelling; QNames by namespace URI and local name, not prefix; binary
-/// values by their octets, never across the two binary types.
+/// values by their octets, never across the two binary types; a `xs:gDay`
+/// without a timezone by its starting instant in the implicit timezone, UTC by
+/// default, so `---05` and `---05Z` are one key value.
 #[test]
 fn typed_values_are_hashed_on_what_eq_compares() {
     let main = sheet(
@@ -935,7 +937,7 @@ fn typed_values_are_hashed_on_what_eq_compares() {
     </doc>"#;
     assert_eq!(
         out(&main, source),
-        "<out>e1|e2|e3|e4|e1 e2|e1 e2|0|e1 e4</out>"
+        "<out>e1|e2|e3|e4|e1 e2|e1 e2|0|e1 e2 e4</out>"
     );
 }
 

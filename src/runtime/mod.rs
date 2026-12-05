@@ -194,9 +194,9 @@ pub struct TransformOptions {
     /// processor's own comparisons use it too: sort keys (`lt`), key values and grouping keys
     /// (`eq`).
     ///
-    /// §5.4.3.2: "The implicit timezone is implementation-defined"; `None` (the default) is the
-    /// host's local offset, read once, when the run first needs the clock. Either way it is one
-    /// value for the whole transformation — §5.4.3: "the following components defined in Section
+    /// §5.4.3.2: "The implicit timezone is implementation-defined"; `None` (the default) is UTC,
+    /// whatever the host's local offset: a host that wants its local time computes the offset
+    /// with its own time-zone library and sets it here. Either way it is one value for the whole transformation — §5.4.3: "the following components defined in Section
     /// 2.1.2 Dynamic Context must be stable: function implementations, current dateTime, implicit
     /// timezone, …" —, in every expression, template, stylesheet function and
     /// `xsl:result-document`.
@@ -204,7 +204,7 @@ pub struct TransformOptions {
     /// A timezone is within -14:00 and +14:00 (XML Schema 1.1 Part 2 §3.3.7); a run given one
     /// outside that range fails with FODT0003. Not affected: the XPath expressions `xsd-schema`
     /// evaluates during schema validation — XML Schema 1.1 assertions and type alternatives on
-    /// validated sources and constructed trees — which read the host's offset.
+    /// validated sources and constructed trees — whose implicit timezone is UTC.
     pub implicit_timezone: Option<TimezoneOffset>,
 }
 

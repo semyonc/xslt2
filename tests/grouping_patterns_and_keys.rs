@@ -112,7 +112,7 @@ fn joined(sizes: &[usize]) -> String {
 /// the `r` at 0, 300, 600, … in the flat document.
 #[test]
 fn a_positional_predicate_after_a_local_variable_is_linear() {
-    let matches = |i: usize| i % 3 == 0 && (i / 3) % 100 == 0;
+    let matches = |i: usize| i.is_multiple_of(3) && (i / 3).is_multiple_of(100);
     for (attribute, starting) in [("group-starting-with", true), ("group-ending-with", false)] {
         let main = sheet(&format!(
             r#"<xsl:template match="/">

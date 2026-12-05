@@ -423,7 +423,7 @@
 //!
 //! - **`icu-collation`** (off by default) adds the UCA collations of F&O 3.1
 //!   §5.3.3 (`http://www.w3.org/2013/collation/UCA?…`) and locale-tailored
-//!   `xsl:sort lang` / `case-order`, from ICU4X 1.5. Without it the collations
+//!   `xsl:sort lang` / `case-order`, from ICU4X 2.4. Without it the collations
 //!   are the Unicode codepoint collation, the HTML ASCII case-insensitive
 //!   collation and those the host registers, and a UCA collation URI is the
 //!   error `XSLT2-NOTIMPL`. The feature changes existing results, not only

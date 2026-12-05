@@ -25,7 +25,7 @@ on memory. A local copy of a Recommendation may be used.
 
 ## Build and test
 
-The minimum supported Rust version is 1.85 (`rust-version` in `Cargo.toml`); do not use newer standard-library APIs.
+The minimum supported Rust version is 1.88 (`rust-version` in `Cargo.toml`); do not use newer standard-library APIs.
 
 ```bash
 cargo build
@@ -43,8 +43,8 @@ RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --features icu-collation
 cargo tree --features icu-collation -d        # no second `regexml` or `icu_*` version
 ```
 
-The feature adds ICU4X 1.5's `icu_collator`: the UCA collation URIs of F&O 3.1 §5.3.3 and locale-tailored
-`xsl:sort lang` / `case-order`. It must stay on the ICU4X 1.5 line that `regexml` already brings in. **It is not
+The feature adds ICU4X 2.4's `icu_collator`: the UCA collation URIs of F&O 3.1 §5.3.3 and locale-tailored
+`xsl:sort lang` / `case-order`. It must stay on the ICU4X 2.4 line that `regexml` already brings in. **It is not
 additive**: it changes the results of `xsl:sort lang` / `case-order` (UCA tailoring instead of the built-in case-order
 collation), and Cargo's feature unification turns it on for every user of the crate in a build once any dependent
 enables it. Some tests run only with the feature, others only without it.
@@ -63,7 +63,7 @@ the `unicode-90` test-set included, which takes about 25 minutes on its own. Run
 xsd-schema = { path = "/path/to/xsd-schema" }   # your checkout
 ```
 
-The checkout's version must satisfy the requirement in `Cargo.toml` (`0.3.1`): otherwise Cargo uses the crates.io release
+The checkout's version must satisfy the requirement in `Cargo.toml` (`0.4.0`): otherwise Cargo uses the crates.io release
 and only warns that the patch "was not used in the crate graph". Check with `cargo tree -i xsd-schema`, which shows
 the path of a patched crate. The patch rewrites `Cargo.lock`; restore it (`git checkout Cargo.lock`) before
 committing, and never commit the patch.

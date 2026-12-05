@@ -785,13 +785,12 @@ fn an_implicit_timezone_out_of_range_is_refused() {
     }
 }
 
-/// Without the option the implicit timezone is the host's local offset, read once per
-/// transformation; with it, the option, whatever the host's. Checked in a child process of this
-/// test binary under each `TZ` (fixed-offset zones, no daylight saving: `Etc/GMT-5` is +05:00,
-/// `Etc/GMT+3` is -03:00).
+/// Without the option the implicit timezone is UTC, whatever the host's local offset; with it,
+/// the option. Checked in a child process of this test binary under each `TZ` (fixed-offset
+/// zones, no daylight saving: `Etc/GMT-5` is +05:00, `Etc/GMT+3` is -03:00).
 #[cfg(unix)]
 #[test]
-fn the_host_offset_is_the_default_and_the_option_overrides_it() {
+fn utc_is_the_default_whatever_the_host_and_the_option_overrides_it() {
     const CHILD: &str = "XSLT2_TEST_TZ_CHILD";
     let main = text_sheet(
         r#"<xsl:template match="/"><xsl:value-of select="implicit-timezone(),
@@ -799,10 +798,10 @@ fn the_host_offset_is_the_default_and_the_option_overrides_it() {
              xs:dateTime('2000-01-01T00:00:00') eq xs:dateTime('2000-01-01T00:00:00Z')"/></xsl:template>"#,
     );
     if let Ok(expected) = std::env::var(CHILD) {
-        let (host, fixed) = expected.split_once('/').expect("two expectations");
+        let (default, fixed) = expected.split_once('/').expect("two expectations");
         assert_eq!(
             run_basic(&main, None).0,
-            host,
+            default,
             "TZ={:?}",
             std::env::var("TZ")
         );
@@ -815,19 +814,16 @@ fn the_host_offset_is_the_default_and_the_option_overrides_it() {
         return;
     }
     let fixed = "PT2H PT2H false";
-    for (tz, host) in [
-        ("Etc/GMT-5", "PT5H PT5H false"),
-        ("Etc/GMT+3", "-PT3H -PT3H false"),
-        ("UTC", "PT0S PT0S true"),
-    ] {
+    let default = "PT0S PT0S true";
+    for tz in ["Etc/GMT-5", "Etc/GMT+3", "UTC"] {
         let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
             .args([
                 "--exact",
-                "the_host_offset_is_the_default_and_the_option_overrides_it",
+                "utc_is_the_default_whatever_the_host_and_the_option_overrides_it",
                 "--test-threads=1",
             ])
             .env("TZ", tz)
-            .env(CHILD, format!("{host}/{fixed}"))
+            .env(CHILD, format!("{default}/{fixed}"))
             .output()
             .expect("the child runs");
         assert!(

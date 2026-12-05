@@ -249,9 +249,9 @@ fn the_last_parameter_wins() {
 #[test]
 fn unsupported_parameters_are_ignored_by_default() {
     for parameter in [
-        // Parameters ICU4X 1.5 cannot honour: reordering, a UCA version later
-        // than the data's (15.1.0), a `co` type the data lacks.
-        "version=16.0",
+        // Parameters ICU4X 2.4 cannot honour: reordering, a UCA version later
+        // than the data's (18.0.0), a `co` type the data lacks.
+        "version=18.1",
         "reorder=Grek,Latn",
         "lang=en-u-co-phonebk",
         // Values and keywords the specification does not define.
@@ -285,7 +285,7 @@ fn unsupported_parameters_are_ignored_by_default() {
 #[test]
 fn fallback_no_rejects_what_cannot_be_honoured() {
     for parameter in [
-        "version=16.0",
+        "version=18.1",
         "reorder=Grek,Latn",
         "alternate=blanked;strength=identical",
         "strength=strong",
@@ -312,7 +312,7 @@ fn fallback_no_rejects_what_cannot_be_honoured() {
             "A",
             "a",
             "?fallback=no;lang=sv;strength=primary;caseFirst=upper;numeric=yes;alternate=shifted;\
-             maxVariable=space;backwards=no;caseLevel=no;normalization=no;version=15.1.0"
+             maxVariable=space;backwards=no;caseLevel=no;normalization=no;version=18.0.0"
         ),
         0
     );

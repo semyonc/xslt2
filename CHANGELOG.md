@@ -9,11 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Requires `xsd-schema` 0.3.1, whose documents are built in pages of 256
+- Requires `xsd-schema` 0.4.0 and `regexml-fork` 0.4, and with them Rust 1.88
+  (was 1.85). `xsd-schema` 0.4 changes some validation verdicts where 0.3
+  accepted what XML Schema refuses, or refused what it allows; its
+  [upgrade guide](https://github.com/semyonc/xsd-schema/blob/main/doc/UPGRADING_0_4.md)
+  lists them. A schema-aware transformation gives those verdicts for its
+  schemas, its validated sources and the trees it validates.
+- The implicit timezone of a transformation that sets none
+  (`TransformOptions::implicit_timezone` left `None`) is UTC. It was the
+  host's local offset. It is what `implicit-timezone()` returns, the timezone
+  of `current-dateTime()`, and the timezone a date or time without one is
+  compared with, in expressions and in sort keys, key values and grouping
+  keys. A host that wants its local time computes the offset with its own
+  time-zone library and sets the option. The XPath expressions evaluated
+  during schema validation (XML Schema 1.1 assertions and type alternatives)
+  use UTC as well, and no longer follow the machine's `TZ`.
+- Regular expressions, and the character classes `xsl:number` and
+  `format-date` use to read a format token, follow Unicode 18.0 (was 15.1).
+  A character Unicode 16.0, 17.0 or 18.0 added is a letter or a digit where the
+  standard says so, and nine more families of decimal digits number with
+  `xsl:number` (Garay, Myanmar Pao, Myanmar Eastern Pwo Karen, Sunuwar, Gurung
+  Khema, Kirat Rai, Outlined, Ol Onal, Tolong Siki).
+- Requires `xsd-schema` 0.3.1 or later for documents built in pages of 256
   nodes instead of 4,096. Every result tree and every temporary tree now costs
   at least about 5.6 KB of the transformation's arena instead of about 116 KB:
   1,000 one-element result documents use 5.6 MB instead of 115.6 MB, and
-  10,000 about 56 MB instead of 1.2 GB. Conformance results are unchanged.
+  10,000 about 56 MB instead of 1.2 GB.
+
+- The `icu-collation` feature is built on ICU4X 2.4 (was 1.5), the line
+  `regexml-fork` 0.4 uses, with CLDR 49 data: the UCA collations are those of
+  Unicode 18.0 (was 15.1). The `version` parameter of a UCA collation URI
+  accepts versions up to 18.0.0. Every parameter and `-u-` keyword honoured
+  before is honoured as before, `backwards` included.
 
 ## [0.1.0] - 2026-10-31
 
