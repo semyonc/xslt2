@@ -207,6 +207,88 @@ fn a_typed_template_s_zero_length_text_still_vanishes_from_content() {
     );
 }
 
+// ═══ a zero-length text node is an item of an XPath value (§11.4) ═════════
+
+/// §11.4: "It is possible to construct text nodes whose string value is
+/// zero-length. A zero-length text node, when atomized, produces a
+/// zero-length string. However, zero-length text nodes are ignored when they
+/// appear in a sequence that is used to form the content of a node" — so in
+/// the value of a variable with `as`, of a parameter or of a stylesheet
+/// function it is an item: `count()` counts it, `text()` matches it, it has
+/// no parent, and its atomized value is one zero-length string.
+#[test]
+fn a_zero_length_text_node_is_an_item_of_a_typed_value() {
+    let run = |decls: &str, content: &str| {
+        primary(&sheet(&format!(
+            r#"{decls}<xsl:template match="/"><out>{content}</out></xsl:template>"#
+        )))
+    };
+    for item in ZERO_LENGTH_TEXTS {
+        // Counted, a text node, parentless, zero-length.
+        assert_eq!(
+            run(
+                "",
+                &format!(
+                    r#"<xsl:variable name="v" as="text()">{item}</xsl:variable><xsl:value-of select="count($v), $v instance of text(), empty($v/..), string-length($v), $v eq ''"/>"#
+                )
+            ),
+            "<out>1 true true 0 true</out>",
+            "{item}"
+        );
+        // Among other items it keeps its place.
+        assert_eq!(
+            run(
+                "",
+                &format!(
+                    r#"<xsl:variable name="v" as="item()*"><xsl:sequence select="'a'"/>{item}<xsl:sequence select="'b'"/>{item}</xsl:variable><xsl:value-of select="count($v), for $i in $v return if ($i instance of text()) then 'T' else string($i)"/>"#
+                )
+            ),
+            "<out>4 a T b T</out>",
+            "{item}"
+        );
+        // Atomized by the function conversion rules: one zero-length string.
+        assert_eq!(
+            run(
+                "",
+                &format!(
+                    r#"<xsl:variable name="v" as="xs:string">{item}</xsl:variable><xsl:value-of select="count($v), concat('[', $v, ']')"/>"#
+                )
+            ),
+            "<out>1 []</out>",
+            "{item}"
+        );
+        // The result of a stylesheet function, and a parameter of a template.
+        assert_eq!(
+            run(
+                &format!(
+                    r#"<xsl:function name="f:t" as="text()*">{item}{item}</xsl:function>
+                       <xsl:template name="n"><xsl:param name="p" as="node()*"/><xsl:value-of select="count($p)"/></xsl:template>"#
+                ),
+                r#"<xsl:value-of select="count(f:t()), count(data(f:t()))"/>|<xsl:call-template name="n"><xsl:with-param name="p" select="f:t()"/></xsl:call-template>"#
+            ),
+            "<out>2 2|2</out>",
+            "{item}"
+        );
+    }
+    // Two zero-length text nodes are two nodes; each is itself.
+    assert_eq!(
+        run(
+            "",
+            r#"<xsl:variable name="v" as="text()*"><xsl:text/><xsl:text/></xsl:variable><xsl:value-of select="$v[1] is $v[1], $v[1] is $v[2], count($v | $v)"/>"#
+        ),
+        "<out>true false 2</out>"
+    );
+    // A text node with characters next to it is not merged with it in a
+    // sequence (only in content, §5.7.1).
+    assert_eq!(
+        run(
+            "",
+            r#"<xsl:variable name="v" as="text()*"><xsl:text>x</xsl:text><xsl:text/></xsl:variable><xsl:value-of select="count($v)"/>"#
+        ),
+        "<out>2</out>"
+    );
+}
+
 // ═══ rootless paths keep the slash RFC 3986 §5.2.4 leaves ═════════════════
 
 /// RFC 3986 §5.2.4 step C: "replace that prefix with "/" in the input buffer

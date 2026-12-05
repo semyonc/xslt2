@@ -13,7 +13,7 @@ use super::{Frame, Invocation, Transformation};
 use crate::error::{codes, XsltError};
 use crate::model::*;
 use crate::names::QName;
-use crate::receiver::{Nav, Receiver, SequenceCollector};
+use crate::receiver::{Nav, Receiver};
 
 impl<'a, 't> Transformation<'a, 't> {
     // ── Template dispatch (§6) ───────────────────────────────────────────
@@ -398,16 +398,15 @@ impl<'a, 't> Transformation<'a, 't> {
         if rule.as_type.is_some() {
             let mut collector = self.collector();
             self.eval_body(&rule.body, &mut frame, &inner, &mut collector)?;
-            let zero_length_texts = collector.zero_length_text_nodes();
             let value = XPathValue::from_sequence(collector.into_items());
             let value = self.convert(value, rule.as_type.as_ref(), codes::XTTE0505)?;
+            // A zero-length text node of the result is an item too: in
+            // content it vanishes (§5.7.1), but it still makes the initial
+            // template's result non-empty (§2.4).
             for item in value.into_vec() {
                 out.append_item(&item)?;
             }
-            // The zero-length text nodes of the result, which the collector
-            // could not keep as items: in content they vanish (§5.7.1), but
-            // they still make the initial template's result non-empty (§2.4).
-            return SequenceCollector::replay_zero_length_text_nodes(zero_length_texts, out);
+            return Ok(());
         }
         self.eval_body(&rule.body, &mut frame, &inner, out)
     }

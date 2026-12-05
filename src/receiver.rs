@@ -2303,6 +2303,16 @@ impl<'t> ResultBuilder<'t> {
     }
 
     /// The finished document.
+    /// Adds a text node whose value is the zero-length string, which
+    /// [`text`](Receiver::text) never does: only a parentless text node may be
+    /// empty (Data Model §6.7.1), so only the holder of one is built with it.
+    fn empty_text(&mut self) -> Result<(), XsltError> {
+        self.flush()?;
+        self.text_nodes += 1;
+        self.text_len = None;
+        self.builder.empty_text().map_err(build_error)
+    }
+
     pub fn finish(self) -> Result<BufferDocument<'t>, XsltError> {
         self.finish_with_marks().map(|(doc, _)| doc)
     }
@@ -2776,9 +2786,6 @@ pub struct SequenceCollector<'s, 't> {
     base_uri: Option<String>,
     /// How many containers (elements and document nodes) are open.
     depth: usize,
-    /// How many zero-length text nodes the sequence had that are not in
-    /// [`items`](Self::items) — see [`zero_length_text_nodes`](Self::zero_length_text_nodes).
-    zero_length_texts: usize,
     /// A boundary announced while no group is open: it is the next group's
     /// (`Receiver::validation_boundary`).
     pending_boundary: Option<Boundary>,
@@ -2810,7 +2817,6 @@ impl<'s, 't> SequenceCollector<'s, 't> {
             group: GroupKind::Element,
             base_uri: None,
             depth: 0,
-            zero_length_texts: 0,
             pending_boundary: None,
             validator: None,
             constraints: None,
@@ -2844,48 +2850,6 @@ impl<'s, 't> SequenceCollector<'s, 't> {
     ) -> Validating<'s, 't> {
         Validating::new(builder, schema_set, self.validator)
             .with_value_constraints(self.constraints)
-    }
-
-    /// How many items of the sequence were zero-length text nodes, which
-    /// [`items`](Self::items) does not hold.
-    ///
-    /// §11.4: "It is possible to construct text nodes whose string value is
-    /// zero-length. A zero-length text node, when atomized, produces a
-    /// zero-length string. However, zero-length text nodes are ignored when
-    /// they appear in a sequence that is used to form the content of a node" —
-    /// so in a *sequence* (§11.4.2 `<xsl:text/>`, §11.4.3 `xsl:value-of`) such
-    /// a node is an item like any other. It cannot be kept as one: the
-    /// upstream `BufferDocumentBuilder` builds no text node with an empty
-    /// value (`text` only buffers, and `flush_text` adds a node only when the
-    /// buffer is not empty), so there is no `BufferDocument` node to point at.
-    /// Instead the collector counts them, and a caller that passes the
-    /// sequence on to another receiver unchanged — a template with `as`, the
-    /// sequence constructor of `xsl:perform-sort` — passes them on as
-    /// zero-length [`text`](Receiver::text) events after the items
-    /// ([`replay_zero_length_text_nodes`](Self::replay_zero_length_text_nodes)).
-    /// There §5.7.1 and §5.7.2 drop them, as the spec says, and the initial
-    /// template's result notes that it is not empty (§2.4).
-    ///
-    /// What this does not cover — a sequence that becomes an XPath value (a
-    /// variable, parameter or function result with `as`, a sort or key
-    /// value) — still loses them: `count()` of such a value, its type check
-    /// (`as="text()"`) and its atomization (`as="xs:string"`) see one item
-    /// fewer per zero-length text node.
-    pub(crate) fn zero_length_text_nodes(&self) -> usize {
-        self.zero_length_texts
-    }
-
-    /// Passes the zero-length text nodes of the sequence on to `out`, as
-    /// zero-length [`text`](Receiver::text) events — see
-    /// [`zero_length_text_nodes`](Self::zero_length_text_nodes).
-    pub(crate) fn replay_zero_length_text_nodes(
-        count: usize,
-        out: &mut dyn Receiver<'t>,
-    ) -> Result<(), XsltError> {
-        for _ in 0..count {
-            out.text("", false)?;
-        }
-        Ok(())
     }
 
     /// The collected sequence.
@@ -3016,6 +2980,32 @@ impl<'s, 't> SequenceCollector<'s, 't> {
         builder.end_start_tag()?;
         builder.end_element()?;
         self.push_holder(builder.finish()?, Locate::Namespace)
+    }
+
+    /// A parentless text node whose value is the zero-length string.
+    ///
+    /// §11.4: "It is possible to construct text nodes whose string value is
+    /// zero-length. A zero-length text node, when atomized, produces a
+    /// zero-length string. However, zero-length text nodes are ignored when
+    /// they appear in a sequence that is used to form the content of a node" —
+    /// so in a *sequence* (§11.4.2 `<xsl:text/>`, §11.4.3 `xsl:value-of`) such
+    /// a node is an item like any other: `count()` counts it, `text()` matches
+    /// it, it atomizes to the zero-length string, and it makes the initial
+    /// template's result non-empty (§2.4). Data Model §6.7.1 allows it only
+    /// without a parent ("If the parent of a text node is not empty, the Text
+    /// Node must not contain the zero-length string as its content"), so a
+    /// receiver that builds content drops it (§5.7.1, §5.7.2).
+    ///
+    /// Like a namespace node it does not go through the normalizer, which
+    /// drops zero-length text as content requires: it is built straight under
+    /// the holder (`BufferDocumentBuilder::empty_text`).
+    fn push_zero_length_text_node(&mut self) -> Result<(), XsltError> {
+        let mut builder = self.new_builder(GroupKind::Element)?;
+        builder.start_element(&Name::local(HOLDER), None, false)?;
+        builder.end_start_tag()?;
+        builder.empty_text()?;
+        builder.end_element()?;
+        self.push_holder(builder.finish()?, Locate::Child)
     }
 
     /// Finds the node a holder document was built around and appends it.
@@ -3307,11 +3297,9 @@ impl<'t> Receiver<'t> for SequenceCollector<'_, 't> {
             return nested.text(s, disable_escaping);
         }
         if s.is_empty() {
-            // An item of the sequence that no `BufferDocument` can hold: it is
-            // counted instead (`zero_length_text_nodes`). Inside a
-            // construction group, above, it is content, where §5.7.1 drops it.
-            self.zero_length_texts += 1;
-            return Ok(());
+            // Inside a construction group, above, it is content, where §5.7.1
+            // drops it; here it is an item of the sequence.
+            return self.push_zero_length_text_node();
         }
         let s = s.to_string();
         self.push_parentless(

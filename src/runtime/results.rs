@@ -352,8 +352,7 @@ impl<'a, 't> Transformation<'a, 't> {
 /// "It is possible to construct text nodes whose string value is
 /// zero-length", §11.4). A zero-length text node that went through a
 /// `SequenceCollector` first — the result of a template with `as` — arrives
-/// as a zero-length `text` event too, after the template's other items
-/// (`SequenceCollector::zero_length_text_nodes`).
+/// as an item, a parentless text node.
 pub(super) struct InitialResult<'r, 't> {
     pub(super) out: &'r mut dyn Receiver<'t>,
     pub(super) written: &'r Cell<bool>,

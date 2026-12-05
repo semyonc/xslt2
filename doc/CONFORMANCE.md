@@ -8,21 +8,21 @@ and what "runnable" and "excluded" mean, are in the README's
 
 | Run | Pass | Runnable | Fail | harnessError | notImplemented | Excluded |
 |---|---:|---:|---:|---:|---:|---:|
-| basic | 5,762 | 5,792 | 25 | 3 | 2 | 64 |
-| basic, `icu-collation` | 5,764 | 5,792 | 25 | 3 | 0 | 64 |
-| schema-aware | 6,313 | 6,343 | 25 | 3 | 2 | 76 |
-| schema-aware, XML Schema 1.1 | 6,312 | 6,342 | 25 | 3 | 2 | 76 |
+| basic | 5,770 | 5,792 | 17 | 3 | 2 | 64 |
+| basic, `icu-collation` | 5,772 | 5,792 | 17 | 3 | 0 | 64 |
+| schema-aware | 6,321 | 6,343 | 17 | 3 | 2 | 76 |
+| schema-aware, XML Schema 1.1 | 6,320 | 6,342 | 17 | 3 | 2 | 76 |
 
 This document lists every case that does not pass and every case that is excluded, with the reason.
 
 ## The cases that do not pass
 
-The same 30 cases do not pass in any of the four runs, except the two UCA collation cases, which pass with the
+The same 22 cases do not pass in any of the four runs, except the two UCA collation cases, which pass with the
 `icu-collation` feature. None of them needs a schema-aware processor.
 
 | Class | Cases | Meaning |
 |---|---:|---|
-| known bug | 8 | the processor is wrong |
+| known bug | 0 | the processor is wrong |
 | not implemented | 18 | a feature this processor leaves out |
 | harness limitation | 3 | the test harness cannot express the case through the public API |
 | test environment | 1 | the case needs a network resource |
@@ -30,14 +30,6 @@ The same 30 cases do not pass in any of the four runs, except the two UCA collat
 
 | Case | Class | Reason |
 |---|---|---|
-| `construct-node-018` | known bug | [zero-length text nodes](#zero-length-text-nodes-known-bug-8-cases) |
-| `construct-node-019` | known bug | zero-length text nodes |
-| `construct-node-020` | known bug | zero-length text nodes |
-| `function-1009` | known bug | zero-length text nodes |
-| `match-249` | known bug | zero-length text nodes |
-| `match-251` | known bug | zero-length text nodes |
-| `message-0304` | known bug | zero-length text nodes |
-| `select-2303` | known bug | zero-length text nodes |
 | `copy-1201` | not implemented | [entities declared in a DTD](#entities-declared-in-a-dtd-not-implemented-8-cases): the stylesheet's external DTD |
 | `copy-1202` | not implemented | entities declared in a DTD: the stylesheet's external DTD |
 | `docbook-001` | not implemented | entities declared in a DTD: the DocBook stylesheets' internal subset |
@@ -60,19 +52,6 @@ The same 30 cases do not pass in any of the four runs, except the two UCA collat
 | `mode-1105` | harness limitation | an initial context node inside the document |
 | `strip-space-023` | harness limitation | an initial context node inside the document |
 | `unparsed-text-2003` | test environment | [a resource on the web](#a-resource-on-the-web-test-environment-1-case) |
-
-### Zero-length text nodes (known bug, 8 cases)
-
-XSLT 2.0 §11.4: "It is possible to construct text nodes whose string value is zero-length. A zero-length text node,
-when atomized, produces a zero-length string." `<xsl:text/>` and `<xsl:value-of select="''"/>` make one. In content
-(an element, an attribute, `xsl:value-of`) such nodes are dropped, as the specification says, and that works. But when
-the sequence becomes a value — a variable or parameter with `as`, or the result of a stylesheet function — this
-processor loses them: the document model it builds on cannot hold a text node with an empty value. So:
-
-- `<xsl:variable as="xs:string"><xsl:value-of select="''"/></xsl:variable>` and the same with `as="text()"` raise
-  XTTE0570, because the value is empty instead of one node (`construct-node-018`, `-019`, `-020`, `match-249`,
-  `match-251`, `message-0304`, `select-2303`);
-- `count(f())` of a function whose body is three such instructions is 0, not 3 (`function-1009`).
 
 ### Entities declared in a DTD (not implemented, 8 cases)
 
@@ -170,7 +149,7 @@ Schema 1.1, `regex-syntax-xslt20-0985` only without it).
   its `xsi:type` where §19.2.1.1 requires XTTE1512.
 - **Regular expressions pinned to an older Unicode version** (32): 29 `regex-classes` cases compare general categories
   with Unicode 3.1, 5.2 or 6.0 data, and three `regex-syntax-xslt20` cases expect `\w`, `\d` and `\c` as older
-  Unicode or XML editions defined them; the regular-expression engine implements Unicode 15.1, and the Unicode version
+  Unicode or XML editions defined them; the regular-expression engine implements Unicode 18.0, and the Unicode version
   is implementation-defined.
 - **Choices the specification leaves to the implementation** (3): the prefix that namespace fixup invents
   (`attribute-0004`, §5.7.3), whether an unused variable's circularity is detected (`param-0301`, §9.8), and which of
@@ -183,7 +162,7 @@ out (below).
 
 The `unicode-90` test-set (1,460 cases, 1,444 of them XSLT 2.0 and 16 excluded as XSLT 3.0 stylesheets) checks
 regular-expression character classes against every Unicode code point, with expected results computed from Unicode
-9.0 data. It takes about 25 minutes, and the regular-expression engine implements Unicode 15.1, the same version
+9.0 data. It takes about 25 minutes, and the regular-expression engine implements Unicode 18.0, the same version
 difference that excludes the `regex-classes` cases, so the figures leave it out (`--skip unicode-90`). Run it alone
 with `cargo test --release --test xslts -- -g unicode-90`.
 

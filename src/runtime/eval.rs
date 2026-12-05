@@ -14,7 +14,7 @@ use crate::model::*;
 use crate::names::{is_ncname, lexical_qname, QName, XML_NS};
 use crate::receiver::{
     namespace_nodes_of, Boundary, CopyNamespaces, CopyValidation, Name, Nav, Receiver,
-    SequenceCollector, TemporaryOutputState,
+    TemporaryOutputState,
 };
 use crate::stylesheet::attr_ns;
 use crate::whitespace;
@@ -154,23 +154,18 @@ impl<'a, 't> Transformation<'a, 't> {
             // result of sorting its initial sequence using its contained sort
             // key specification."
             InstructionKind::PerformSort { select, sort, body } => {
-                let (items, zero_length_texts) = match select {
-                    Some(id) => (self.eval_expr(*id, frame, cx)?.into_vec(), 0),
+                let items = match select {
+                    Some(id) => self.eval_expr(*id, frame, cx)?.into_vec(),
                     None => {
                         let mut collector = self.collector();
                         self.eval_body(body, frame, cx, &mut collector)?;
-                        let zero_length_texts = collector.zero_length_text_nodes();
-                        (collector.into_items(), zero_length_texts)
+                        collector.into_items()
                     }
                 };
                 for item in self.sort_sequence(items, sort, frame, cx)? {
                     out.append_item(&item)?;
                 }
-                // The zero-length text nodes the collector could not keep (see
-                // `SequenceCollector::zero_length_text_nodes`), after the
-                // sorted items: wherever they land they are either dropped
-                // (§5.7.1, §5.7.2) or only counted (§2.4).
-                SequenceCollector::replay_zero_length_text_nodes(zero_length_texts, out)
+                Ok(())
             }
 
             InstructionKind::Variable {

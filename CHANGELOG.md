@@ -42,6 +42,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepts versions up to 18.0.0. Every parameter and `-u-` keyword honoured
   before is honoured as before, `backwards` included.
 
+### Fixed
+
+- A text node whose value is the zero-length string (`<xsl:text/>`,
+  `<xsl:value-of select="''"/>`) is kept as an item of a sequence (XSLT 2.0
+  §11.4). It was lost when the sequence became a value: in a variable or
+  parameter with `as`, and in the result of a stylesheet function. So
+  `<xsl:variable name="v" as="text()"><xsl:text/></xsl:variable>` raised
+  XTTE0570, and `count()` of such a value was one short for each such node.
+  The node is now counted, matches `text()`, has no parent and atomizes to
+  the zero-length string. In the content of a node it is dropped as before
+  (§5.7.1, §5.7.2). Eight cases of the W3C suite pass with it
+  (`construct-node-018`, `-019`, `-020`, `function-1009`, `match-249`,
+  `match-251`, `message-0304`, `select-2303`).
+
 ## [0.1.0] - 2026-10-31
 
 First release: an XSLT 2.0 processor written in Rust, basic and schema-aware
