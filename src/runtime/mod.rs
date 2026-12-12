@@ -43,7 +43,7 @@ use std::sync::Arc;
 use bumpalo::Bump;
 use xsd_schema::document::BufferDocument;
 use xsd_schema::navigator::DomNavigator;
-use xsd_schema::types::{DateTimeValue, TimezoneOffset};
+use xsd_schema::types::TimezoneOffset;
 use xsd_schema::xpath::functions::XPathValue;
 use xsd_schema::xpath::XmlItem;
 
@@ -292,6 +292,16 @@ pub const OTHER_THREAD_STACK_LIMIT: usize = 1024 * 1024;
 /// thread (but never more than half its stack); the reserve is one eighth of
 /// the thread's stack when that is more.
 const MIN_STACK_RESERVE: usize = 1024 * 1024;
+
+/// How many idle XPath sessions a run keeps (`Transformation::with_session`).
+/// A run needs one per level of evaluations nested inside evaluations, which
+/// is a handful unless the stylesheet recurses through stylesheet functions;
+/// after a deeper recursion unwinds, the sessions beyond this many are
+/// dropped, so that a run keeps the memory of 64 sessions and not of its
+/// deepest recursion (the engine's `XPathSession`: "a host that keeps
+/// sessions for nested evaluations keeps that much per session, and so bounds
+/// how many it keeps").
+const IDLE_SESSIONS: usize = 64;
 
 thread_local! {
     /// For a thread [`run_on_large_stack`] started: the stack position where
@@ -630,6 +640,17 @@ pub struct Transformation<'a, 't> {
     /// evaluations and is used by one thread at a time; bounded by the engine
     /// (`RegexCache::DEFAULT_CAPACITY` entries, least recently used dropped).
     xpath_regexes: xsd_schema::xpath::RegexCache,
+    /// The idle XPath sessions of the run (`Transformation::with_session`):
+    /// the storage of a dynamic context, kept from one evaluation to the next
+    /// instead of built and dropped for each, with the run's instant and
+    /// implicit timezone. An evaluation takes one and puts it back; one that
+    /// starts while others are in use takes another, so the stack holds as
+    /// many as evaluations were nested, up to [`IDLE_SESSIONS`]. Boxed, so
+    /// that taking one and putting it back moves a pointer, not the session:
+    /// unboxed, those two moves cost an evaluation with no variable more
+    /// instructions than the session saves it.
+    #[allow(clippy::vec_box)]
+    xpath_sessions: RefCell<Vec<Box<xsd_schema::xpath::XPathSession<Nav<'t>>>>>,
     /// What the call of each `id()` / `key()` pattern selects, per document
     /// (§5.5.2), computed on first use.
     id_key_selections: RefCell<patterns::IdKeySelections<'t>>,
@@ -652,9 +673,9 @@ pub struct Transformation<'a, 't> {
     depth: std::cell::Cell<usize>,
     /// The stack guard of the current run.
     stack: std::cell::Cell<StackGuard>,
-    /// The current dateTime and implicit timezone of this transformation,
-    /// fixed the first time an expression is evaluated (§5.4.3.2).
-    clock: std::cell::OnceCell<Option<(DateTimeValue, TimezoneOffset)>>,
+    /// The instant of this transformation (§5.4.3.2), read when its first
+    /// XPath session is made (`Transformation::instant`).
+    instant: std::cell::OnceCell<Option<std::time::SystemTime>>,
     #[allow(clippy::type_complexity)]
     message_sink: Option<Box<dyn Fn(&Message)>>,
     /// The final result trees `xsl:result-document` created during the
@@ -739,6 +760,7 @@ impl<'a> CompiledStylesheet<'a> {
             scope_serials: std::cell::Cell::new(0),
             regexes: RefCell::new(analyze::RegexCache::default()),
             xpath_regexes: xsd_schema::xpath::RegexCache::new(),
+            xpath_sessions: RefCell::new(Vec::new()),
             id_key_selections: RefCell::new(HashMap::new()),
             placements: RefCell::new(patterns::PlacementCache::default()),
             number_memos: RefCell::new(HashMap::new()),
@@ -750,7 +772,7 @@ impl<'a> CompiledStylesheet<'a> {
             terminated: RefCell::new(false),
             depth: std::cell::Cell::new(0),
             stack: std::cell::Cell::new(StackGuard::default()),
-            clock: std::cell::OnceCell::new(),
+            instant: std::cell::OnceCell::new(),
             message_sink: None,
             results: RefCell::new(results::FinalResults::default()),
             primary_written: std::cell::Cell::new(false),

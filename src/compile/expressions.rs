@@ -224,7 +224,6 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
     ) -> Result<ExprId, XsltError> {
         let visible = self.visible_vars(ctx);
         let names: Vec<&str> = visible.iter().map(|(n, _)| n.as_str()).collect();
-        let vars: Vec<VarLocation> = visible.iter().map(|(_, l)| *l).collect();
         // A call to a function with no implementation needs no special case
         // here: with backwards-compatible behaviour the context's catalog
         // binds *the call* to §3.8's fallback error function (see
@@ -236,10 +235,23 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
                     format!("cannot compile the expression {source:?}: {e}"),
                 )
             })?;
+        // The slots the expression reads, by where their values are: an
+        // evaluation binds these and no other (`CompiledExpr`).
+        let (mut locals, mut globals) = (Vec::new(), Vec::new());
+        for (slot, (_, location)) in (0u32..).zip(&visible) {
+            if !expr.references_external_var(slot) {
+                continue;
+            }
+            match *location {
+                VarLocation::Local(index) => locals.push((slot, index)),
+                VarLocation::Global(index) => globals.push((slot, index)),
+            }
+        }
         self.exprs.push(CompiledExpr {
             expr,
             ctx,
-            vars,
+            locals: locals.into(),
+            globals: globals.into(),
             deferred: None,
         });
         Ok(ExprId(self.exprs.len() as u32 - 1))
@@ -267,7 +279,8 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
         self.exprs.push(CompiledExpr {
             expr,
             ctx,
-            vars: Vec::new(),
+            locals: Box::default(),
+            globals: Box::default(),
             deferred: Some(XsltError::new(error.code, message)),
         });
         Ok(ExprId(self.exprs.len() as u32 - 1))
@@ -333,10 +346,13 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
                     format!("{what:?} is not a sequence type: {e}"),
                 )
             })?;
+        // `$value` is bound by the caller (`Transformation::apply_probe`),
+        // not from a frame.
         self.exprs.push(CompiledExpr {
             expr,
             ctx,
-            vars: Vec::new(),
+            locals: Box::default(),
+            globals: Box::default(),
             deferred: None,
         });
         Ok(ExprId(self.exprs.len() as u32 - 1))

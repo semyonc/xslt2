@@ -41,6 +41,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Unicode 18.0 (was 15.1). The `version` parameter of a UCA collation URI
   accepts versions up to 18.0.0. Every parameter and `-u-` keyword honoured
   before is honoured as before, `backwards` included.
+- XPath expressions are evaluated in dynamic contexts kept for the whole
+  transformation (`XPathSession`, new in `xsd-schema` 0.4.1), one for each
+  level of evaluations inside evaluations (a stylesheet function, a key, a
+  pattern predicate, a global variable read for the first time), instead of a
+  context built and dropped for each evaluation. The variables an expression
+  reads are listed when the stylesheet is compiled, and only those are bound.
+  Setting up an evaluation no longer allocates: it allocated once, and four
+  times for an expression with a variable in scope. A call of a built-in
+  function goes to the XPath engine without a look in the table of stylesheet
+  functions first. Per evaluation, `<xsl:if test="true()"/>` costs about 1,452
+  instructions instead of 1,765, and `<xsl:if test="$v"/>` about 1,771 instead
+  of 3,150. Results are unchanged: every evaluation of a transformation sees
+  the same `current-dateTime()` and the same implicit timezone, nested
+  evaluations included.
 
 ### Fixed
 

@@ -593,7 +593,11 @@ impl XsltFunctions {
         }
     }
 
-    /// Which XSLT function a handle stands for, if it is one of ours.
+    /// Which XSLT function a handle stands for, if it is one of ours. Ours are
+    /// registered in the catalog, so their handles are custom ones
+    /// (`FunctionHandle::is_custom`): a built-in handle is never ours, which
+    /// `XsltEvaluator` relies on to call the engine's built-ins without asking
+    /// here.
     pub(crate) fn resolve(&self, handle: FunctionHandle) -> Option<XsltFn> {
         self.by_handle.get(&handle).copied()
     }
@@ -1583,6 +1587,32 @@ mod tests {
         // A built-in handle is not one of ours.
         let concat = functions.catalog().lookup(FN_NS, "concat", 2).unwrap();
         assert_eq!(functions.resolve(concat), None);
+    }
+
+    /// `XsltEvaluator` sends a call with a built-in handle straight to the
+    /// engine's built-ins, which is right only while no handle of ours is a
+    /// built-in one: every function of this set, at every arity it binds,
+    /// the stubs included, and every handle minted for stylesheet functions.
+    #[test]
+    fn every_handle_of_ours_is_a_custom_one() {
+        let functions = XsltFunctions::new();
+        assert!(!functions.by_handle.is_empty());
+        for handle in functions.by_handle.keys().chain(&functions.stubs) {
+            assert!(handle.is_custom(), "{handle:?}");
+        }
+        for ((local, arity), which) in &functions.names {
+            let handle = functions
+                .catalog()
+                .lookup(FN_NS, local, *arity)
+                .unwrap_or_else(|| panic!("fn:{local}#{arity} is registered"));
+            assert!(handle.is_custom(), "fn:{local}#{arity}");
+            assert_eq!(
+                functions.resolve(handle),
+                Some(*which),
+                "fn:{local}#{arity}"
+            );
+        }
+        assert!(functions.mint_handles(3).iter().all(|h| h.is_custom()));
     }
 
     #[test]

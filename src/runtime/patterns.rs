@@ -12,7 +12,7 @@ use xsd_schema::xpath::{XPathContext, XPathError, XmlItem};
 use super::context::XsltContext;
 use super::{Frame, Transformation};
 use crate::error::XsltError;
-use crate::model::{ExprId, VarLocation};
+use crate::model::ExprId;
 use crate::names::{QName, FN_NS};
 use crate::pattern::{
     Anchor, Connector, IdKeyAnchor, NodeTest, PathPattern, Pattern, PatternAxis, PatternStep,
@@ -264,11 +264,7 @@ impl<'a, 't> Transformation<'a, 't> {
     /// Whether every variable the expression `id` reads is a global variable
     /// or parameter.
     pub(super) fn reads_only_globals(&self, id: ExprId) -> bool {
-        let compiled = self.sheet.expr(id);
-        compiled.vars.iter().enumerate().all(|(slot, location)| {
-            matches!(location, VarLocation::Global(_))
-                || !compiled.expr.references_external_var(slot as u32)
-        })
+        self.sheet.expr(id).locals.is_empty()
     }
 
     fn matches_from(

@@ -91,15 +91,25 @@ pub enum VarLocation {
     Local(usize),
 }
 
-/// One compiled XPath expression plus the variables it was compiled against.
+/// One compiled XPath expression plus the variables it reads.
 ///
-/// `vars[i]` is where external slot `i` comes from, so the evaluator can bind
-/// only the slots the expression actually references
-/// (`XPathExpr::references_external_var`).
+/// The expression is compiled against every variable in scope, external slot
+/// `i` for the `i`-th, but an evaluation binds only the slots the expression
+/// references (`XPathExpr::references_external_var`). Those are listed here
+/// when the stylesheet is compiled, split by where the value comes from, so
+/// that an evaluation neither scans the variables in scope nor builds a list
+/// of bindings: [`locals`](Self::locals) are copied from the frame as the
+/// evaluation starts, [`globals`](Self::globals) are evaluated (on first use,
+/// §9.5) before it starts.
 pub struct CompiledExpr {
     pub expr: XPathExpr,
     pub ctx: StaticContextId,
-    pub vars: Vec<VarLocation>,
+    /// The referenced slots whose variable is local — a variable or parameter
+    /// of the innermost frame: `(slot, index into the frame)`, by slot.
+    pub(crate) locals: Box<[(u32, usize)]>,
+    /// The referenced slots whose variable is global: `(slot, index into
+    /// CompiledStylesheet::globals)`, by slot.
+    pub(crate) globals: Box<[(u32, usize)]>,
     /// A static error of the expression's source that §5.3's
     /// forwards-compatible exception defers to the time the expression is
     /// evaluated: `Transformation::eval_expr` returns it, as the processor's

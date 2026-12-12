@@ -1061,13 +1061,7 @@ impl<'a, 't> Transformation<'a, 't> {
                     {
                         return Stability::Unstable;
                     }
-                    for (slot, location) in compiled.vars.iter().enumerate() {
-                        if let VarLocation::Local(local) = location {
-                            if compiled.expr.references_external_var(slot as u32) {
-                                locals.push(*local);
-                            }
-                        }
-                    }
+                    locals.extend(compiled.locals.iter().map(|&(_, local)| local));
                 }
             }
         }

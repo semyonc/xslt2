@@ -713,6 +713,54 @@ fn the_clock_is_stable_for_the_whole_transformation() {
     }
 }
 
+/// The same stability inside evaluations that other evaluations start (§5.4.3.2: the current date
+/// and time "does not change during the course of the transformation"; F&O §16.3: `current-date()`
+/// and `current-time()` are the date and the time of `current-dateTime()`): a stylesheet function
+/// called from a function in a predicate, a key's `use` expression evaluated while `key()` is
+/// called, a pattern predicate evaluated while a rule is chosen, and a global variable first read
+/// inside a function each see the instant and the implicit timezone of the expression that started
+/// them — compared as values, not as strings — with the option and without it.
+#[test]
+fn the_clock_is_the_same_in_nested_evaluations() {
+    let main = format!(
+        r#"<xsl:stylesheet version="2.0" xmlns:xsl="{NS}" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+             xmlns:t="urn:t" exclude-result-prefixes="xs t">
+             <xsl:output method="text"/>
+             <xsl:key name="k" match="d" use="t:now()"/>
+             <xsl:variable name="data"><d>1</d><d>2</d></xsl:variable>
+             <xsl:variable name="late" select="t:now(), current-date(), current-time(), implicit-timezone()"/>
+             <xsl:function name="t:now"><xsl:sequence select="current-dateTime()"/></xsl:function>
+             <xsl:function name="t:all"><xsl:sequence select="t:now(), current-date(), current-time(), implicit-timezone()"/></xsl:function>
+             <xsl:function name="t:outer"><xsl:sequence select="(1 to 3)[t:now() eq current-dateTime()], t:all()"/></xsl:function>
+             <xsl:function name="t:global"><xsl:sequence select="$late"/></xsl:function>
+             <xsl:template match="/">
+               <xsl:variable name="outer" select="t:outer()"/>
+               <xsl:value-of select="count($outer) = 7,
+                 deep-equal(subsequence($outer, 4), (current-dateTime(), current-date(), current-time(), implicit-timezone())),
+                 deep-equal(t:global(), (current-dateTime(), current-date(), current-time(), implicit-timezone())),
+                 count(key('k', current-dateTime(), $data)) = 2,
+                 current-date() eq xs:date(current-dateTime()), current-time() eq xs:time(current-dateTime())"/>
+               <xsl:apply-templates select="$data/d"/>
+             </xsl:template>
+             <xsl:template match="d[t:now() eq current-dateTime() and implicit-timezone() eq timezone-from-dateTime(t:now())]">
+               <xsl:value-of select="'', ., t:now() eq current-dateTime()"/>
+             </xsl:template>
+             <xsl:template match="d"><xsl:value-of select="'', ., 'unmatched'"/></xsl:template>
+           </xsl:stylesheet>"#
+    );
+    for offset in [
+        Some(TimezoneOffset::from_hm(9, 30)),
+        Some(TimezoneOffset::from_hm(-4, 0)),
+        None,
+    ] {
+        assert_eq!(
+            run_basic(&main, offset).0,
+            "true true true true true true 1 true 2 true",
+            "{offset:?}"
+        );
+    }
+}
+
 /// The host-side comparisons follow the same implicit timezone as the expressions: `xsl:sort`
 /// (§13.1.3: values "compared using the `lt` operator"), `key()` (§16.3.2: equal "under the rules
 /// appropriate to the XPath `eq` operator") and `xsl:for-each-group group-by` (§14.3: "the `eq`

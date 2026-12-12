@@ -38,6 +38,13 @@ impl<'t> FunctionEvaluator<Nav<'t>> for XsltEvaluator<'_, '_, 't> {
         ctx: &mut DynamicContext<'_, Nav<'t>>,
         args: Vec<XPathValue<Nav<'t>>>,
     ) -> Result<XPathValue<Nav<'t>>, XPathError> {
+        // A function of the engine's own library: the functions of this
+        // processor and the stylesheet functions are registered in a catalog,
+        // and the engine gives every function registered there a custom handle
+        // (`XsltFunctions::resolve` never knows a built-in one).
+        if handle.is_builtin() {
+            return BuiltinEvaluator.eval(handle, ctx, args);
+        }
         // §10.3: a call bound to a stylesheet function runs its body. Its
         // handle is a custom one, and never one of the function library's.
         if let Some(id) = handle

@@ -209,16 +209,16 @@ impl<'a, 't> Transformation<'a, 't> {
     ) -> Result<XPathValue<Nav<'t>>, XsltError> {
         let compiled = self.sheet.expr(id);
         let ctx = self.sheet.context(compiled.ctx);
-        compiled
-            .expr
-            .evaluator(ctx)
-            .run_with_node_and_setup::<Nav<'t>, _>(None, |ev| {
-                ev.set_variable(0, value);
-                let dynamic = ev.context();
-                self.set_clock(dynamic);
-                dynamic.set_regex_cache(Some(&self.xpath_regexes));
-            })
-            .map_err(|e| self.xpath_error(e))
+        self.with_session(|session| {
+            compiled
+                .expr
+                .evaluator(ctx)
+                .run_in_session_with::<Nav<'t>, _>(session, None, |ev| {
+                    ev.set_variable(0, value);
+                    ev.context().set_regex_cache(Some(&self.xpath_regexes));
+                })
+        })
+        .map_err(|e| self.xpath_error(e))
     }
     /// A global variable, evaluated on first use (§9.5).
     pub(super) fn global(&self, index: usize) -> Result<XPathValue<Nav<'t>>, XsltError> {
