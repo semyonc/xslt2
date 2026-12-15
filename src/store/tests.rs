@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 
-use bumpalo::Bump;
+use crate::Arena;
 use pretty_assertions::assert_eq;
 use xsd_schema::namespace::NameTable;
 use xsd_schema::navigator::{DomNavigator, DomNodeType};
@@ -25,7 +25,7 @@ const SOURCE: &str = concat!(
 const SECOND: &str = r#"<extra><note>second</note></extra>"#;
 
 /// A store over a caller-owned arena and name table.
-fn store<'t>(arena: &'t Bump, names: &'t NameTable) -> RefCell<DocumentStore<'t>> {
+fn store<'t>(arena: &'t Arena<'t>, names: &'t NameTable) -> RefCell<DocumentStore<'t>> {
     RefCell::new(DocumentStore::new(arena, names))
 }
 
@@ -49,7 +49,7 @@ fn item<'t>(nav: &Nav<'t>, index: usize) -> Nav<'t> {
 /// The same URI is the same document: one parse, one identity (§16.1).
 #[test]
 fn store_same_uri_same_identity() {
-    let arena = Bump::new();
+    let arena = Arena::new();
     let names = NameTable::new();
     let docs = store(&arena, &names);
     let first = docs
@@ -83,7 +83,7 @@ fn store_same_uri_same_identity() {
 /// borrow.
 #[test]
 fn store_reentrant_load_is_an_error_not_a_panic() {
-    let arena = Bump::new();
+    let arena = Arena::new();
     let names = NameTable::new();
     let docs = store(&arena, &names);
     docs.borrow_mut().enter_load("catalog.xml").expect("guard");
@@ -127,7 +127,7 @@ fn one_name_table_serves_every_document_and_every_run() {
     );
 
     for _ in 0..2 {
-        let arena = Bump::new();
+        let arena = Arena::new();
         let docs = store(&arena, &names);
         let a = docs.borrow_mut().load_str("a.xml", SOURCE).expect("load");
         let b = docs.borrow_mut().load_str("b.xml", SECOND).expect("load");

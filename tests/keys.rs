@@ -11,8 +11,8 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::collation::HTML_ASCII_CASE_INSENSITIVE_URI;
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltError, XsltFunctions};
@@ -54,7 +54,7 @@ fn run_full(files: &[(&str, &str)], main: &str, source: &str) -> Result<String, 
         let compiled = Compiler::new(&names, &functions)
             .with_resolver(Arc::clone(&resolver))
             .compile_str(&main, "file:///keys/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .with_resolver(resolver)
@@ -741,7 +741,7 @@ fn run_with_messages(main: &str, source: &str) -> Result<(String, Vec<String>), 
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///keys/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///keys/in.xml", &source)?;
@@ -1097,7 +1097,7 @@ fn a_host_collation_without_a_sort_key_still_compares_by_the_collation() {
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///keys/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///keys/in.xml", ITEMS)?;
@@ -1154,7 +1154,7 @@ fn run_on_thread(
             let names = NameTable::new();
             let compiled =
                 Compiler::new(&names, &functions).compile_str(&main, "file:///keys/main.xsl")?;
-            let arena = Bump::new();
+            let arena = Arena::new();
             let outcome = compiled
                 .transformation(&arena, options)
                 .transform_source("file:///keys/in.xml", &source)?;
@@ -1174,7 +1174,7 @@ fn run_on_large(stack: usize, main: &str, source: &str) -> Result<String, XsltEr
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///keys/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///keys/in.xml", &source)?;

@@ -45,7 +45,7 @@ fn transform(body: &str, source: &str) -> Result<String, XsltError> {
     let compiled = Compiler::new(&names, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_str(&sheet(body), "file:///use-when/main.xsl")?;
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)

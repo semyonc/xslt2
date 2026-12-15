@@ -7,7 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The document trees of a transformation are freed with its arena. The tables
+  each tree has on the heap were never freed: a process lost about two bytes
+  for each byte of input it transformed, and something for each stylesheet it
+  compiled. The `NameTable` still keeps every distinct name, prefix and
+  namespace URI it has seen, so a process that runs for a long time over
+  documents with ever new names has to renew it: see "Memory of a long-running
+  process" in `doc/LIMITS.md`.
+
 ### Changed
+
+- `CompiledStylesheet::transformation` takes an `xslt2::Arena`, new in this
+  version, instead of a `bumpalo::Bump`. The arena owns the trees of a run and
+  frees them when it is dropped, which a `Bump` cannot do. Replace
+  `bumpalo::Bump::new()` by `xslt2::Arena::new()`, and the type `&'t Bump` by
+  `&'t Arena<'t>`. A host that builds a tree itself builds it in `Arena::bump()` (also
+  `DocumentStore::arena()`) and gives it to `DocumentStore::insert`.
+
+  The arena is borrowed for as long as it lives, which refuses some programs a
+  `Bump` allowed. It cannot be reset, moved or passed to `drop` after a run: to
+  free it early, end the block it is declared in. Runs of several stylesheets
+  can share an arena only if every stylesheet lives as long as the arena:
+  otherwise make one for each run.
 
 - Requires `xsd-schema` 0.4.0 and `regexml-fork` 0.4, and with them Rust 1.88
   (was 1.85). `xsd-schema` 0.4 changes some validation verdicts where 0.3

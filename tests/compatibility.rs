@@ -51,7 +51,7 @@ fn run_full(
         .with_resolver(Arc::new(mem))
         .compile_str(main, "file:///compat/main.xsl")
         .map_err(|e| Failure::Static(e.code))?;
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         initial_template: initial.map(QName::local),
         ..Default::default()
@@ -108,7 +108,7 @@ fn run_time_error(text: &str) -> XsltError {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(text, "file:///compat/main.xsl")
         .unwrap_or_else(|e| panic!("expected to compile, got {e}\n{text}"));
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let result = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source("file:///compat/in.xml", "<doc><p>a<b/>c</p></doc>")

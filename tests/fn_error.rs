@@ -56,7 +56,7 @@ fn run(body: &str, source: &str, strict: bool) -> Result<String, XsltError> {
     let compiled = Compiler::new(&names, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_str(&sheet(body), "file:///e/main.xsl")?;
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         strict_recoverable: strict,
         ..TransformOptions::default()

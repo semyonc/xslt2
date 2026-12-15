@@ -39,7 +39,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use bumpalo::Bump;
 use roxmltree::{Document, Node, NodeType};
 use xsd_schema::document::{
     BufferDocNavigator, BufferDocument, BufferDocumentBuilder, BufferDocumentError,
@@ -50,6 +49,7 @@ use xsd_schema::namespace::table::NameTable;
 use xsd_schema::xpath::functions::{effective_boolean_value, XPathValue};
 use xsd_schema::xpath::{XPathContext, XPathExpr};
 use xsd_schema::RoXmlNavigator;
+use xslt2::Arena;
 
 use crate::catalog::{Assertion, NsBindings};
 use crate::runner::{ResultDocument, RunOutput, TestRun};
@@ -844,12 +844,12 @@ fn ebv_over_serialized(
             clip(serialized)
         )));
     }
-    let arena = Bump::new();
+    let arena = Arena::new();
     let names = NameTable::new();
     let mut tree =
         entity_document(&arena, &names, &text, doc.root_element()).map_err(Verdict::harness)?;
     if let Some(uri) = base_uri {
-        tree.set_document_base_uri(Some(arena.alloc_str(uri)));
+        tree.set_document_base_uri(Some(arena.bump().alloc_str(uri)));
     }
     eval_xpath(xpath, ns, BufferDocNavigator::new(&tree, tree.root()), ebv)
         .map_err(Verdict::harness)
@@ -860,14 +860,15 @@ fn ebv_over_serialized(
 /// lexical prefixes, namespace declarations, attributes, text, comments and processing
 /// instructions as roxmltree reports them.
 fn entity_document<'a>(
-    arena: &'a Bump,
+    arena: &'a Arena<'a>,
     names: &'a NameTable,
     text: &str,
     wrapper: Node,
 ) -> Result<BufferDocument<'a>, String> {
     let err = |e: BufferDocumentError| format!("cannot rebuild the result document: {e}");
-    let mut b = BufferDocumentBuilder::new(arena, names, None, BufferDocumentOptions::default())
-        .map_err(err)?;
+    let mut b =
+        BufferDocumentBuilder::new(arena.bump(), names, None, BufferDocumentOptions::default())
+            .map_err(err)?;
     for child in wrapper.children() {
         push_node(&mut b, text, child, wrapper).map_err(err)?;
     }
@@ -3103,10 +3104,10 @@ pub mod self_test {
             .build()
             .expect("the self-test schema loads");
         let set = context.schema_set();
-        let arena = Bump::new();
+        let arena = Arena::new();
         let doc = xsd_schema::document::build_typed_document(
             "<r><n>5</n></r>".as_bytes(),
-            &arena,
+            arena.bump(),
             set,
             BufferDocumentOptions::default(),
         )

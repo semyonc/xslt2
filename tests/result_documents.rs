@@ -65,7 +65,7 @@ fn run_full(
     let compiled = Compiler::new(&names, &functions)
         .compile_str(text, SHEET_URI)
         .map_err(|e| Failure::Static(e.code))?;
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let dynamic = |e: XsltError| Failure::Dynamic(e.code);
     let mut run = compiled.transformation(&arena, options);
     let outcome = match initial {
@@ -174,7 +174,7 @@ fn a_relative_href_resolves_against_the_base_output_uri() {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&text, SHEET_URI)
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         base_output_uri: Some("file:///out/dir/main.out".into()),
         ..Default::default()
@@ -230,7 +230,7 @@ fn the_result_tree_carries_its_uri_as_base_uri() {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&text, SHEET_URI)
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source("file:///results/in/doc.xml", "<doc/>")
@@ -467,7 +467,7 @@ fn a_secondary_result_encodes_in_its_own_encoding() {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&text, SHEET_URI)
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source("file:///results/in/doc.xml", "<doc/>")
@@ -874,7 +874,7 @@ fn a_transformation_can_run_twice() {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&text, SHEET_URI)
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     for _ in 0..2 {
         let outcome = run

@@ -46,7 +46,7 @@ fn run_modules(main: &str, modules: &[(&str, &str)]) -> Result<String, Failure> 
         .with_resolver(Arc::new(mem))
         .compile_str(main, "file:///formatting/main.xsl")
         .map_err(|e| Failure::Static(e.code))?;
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source("file:///formatting/in.xml", "<doc><n>1234.5</n></doc>")

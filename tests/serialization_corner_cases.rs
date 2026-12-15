@@ -26,7 +26,7 @@ fn out(declarations: &str, content: &str) -> Result<String, XsltError> {
     let functions = XsltFunctions::new();
     let compiled =
         Compiler::new(&names, &functions).compile_str(&stylesheet, "file:///r/main.xsl")?;
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source("file:///r/in.xml", "<doc/>")?;

@@ -16,8 +16,8 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltError, XsltFunctions};
 
@@ -34,7 +34,7 @@ fn run_sheet(sheet: &str, source: &str) -> Result<String, XsltError> {
     let compiled = Compiler::new(&names, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_str(sheet, "file:///namespaces/main.xsl")?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)
@@ -398,7 +398,7 @@ fn an_alias_reaches_an_included_module() {
         .with_resolver(Arc::clone(&resolver))
         .compile_str(&sheet, "file:///namespaces/main.xsl")
         .expect("compiles");
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)

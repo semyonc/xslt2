@@ -20,8 +20,8 @@
 
 mod common;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::{Compiler, TransformOptions, XsltError, XsltFunctions};
 
@@ -46,7 +46,7 @@ fn run(main: &str, source: &str) -> Result<String, XsltError> {
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///grouping/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///grouping/in.xml", &source)?;
@@ -443,7 +443,7 @@ fn run_with_messages(main: &str, source: &str) -> Result<(String, Vec<String>), 
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///grouping/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///grouping/in.xml", &source)?;

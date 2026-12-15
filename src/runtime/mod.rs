@@ -40,13 +40,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::document::BufferDocument;
 use xsd_schema::navigator::DomNavigator;
 use xsd_schema::types::TimezoneOffset;
 use xsd_schema::xpath::functions::XPathValue;
 use xsd_schema::xpath::XmlItem;
 
+use crate::arena::Arena;
 use crate::error::{codes, XsltError};
 use crate::model::*;
 use crate::names::{QName, XSLT_NS};
@@ -741,7 +741,7 @@ impl<'a> CompiledStylesheet<'a> {
     /// ([`Transformation::with_resolver`] gives it another).
     pub fn transformation<'t>(
         &'a self,
-        arena: &'t Bump,
+        arena: &'t Arena<'t>,
         options: TransformOptions,
     ) -> Transformation<'a, 't>
     where

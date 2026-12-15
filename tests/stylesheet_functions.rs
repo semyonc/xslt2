@@ -16,8 +16,8 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltError, XsltFunctions};
 
@@ -63,7 +63,7 @@ fn run_full(
         let compiled = Compiler::new(&names, &functions)
             .with_resolver(Arc::clone(&resolver))
             .compile_str(&main, "file:///functions/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, options)
             .with_resolver(resolver)
@@ -1157,7 +1157,7 @@ fn the_stack_limit_is_configurable_and_conservative_on_other_threads() {
                 let names = NameTable::new();
                 let compiled =
                     Compiler::new(&names, &functions).compile_str(&main_for_thread, "urn:t")?;
-                let arena = Bump::new();
+                let arena = Arena::new();
                 let outcome = compiled
                     .transformation(&arena, options)
                     .transform_source("urn:in", "<doc/>")?;

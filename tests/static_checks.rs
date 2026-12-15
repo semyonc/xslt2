@@ -16,8 +16,8 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::error::codes;
 use xslt2::{
@@ -71,7 +71,7 @@ fn run(module: &str) -> Result<String, XsltError> {
     let compiled = Compiler::new(&names, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_str(module, MAIN)?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)
@@ -1157,7 +1157,7 @@ fn an_initial_mode_and_an_initial_template_together_are_xtde0047() {
         .unwrap();
 
     let both = |template: bool, mode: bool| {
-        let arena = Bump::new();
+        let arena = Arena::new();
         let mut run = compiled
             .transformation(&arena, TransformOptions::default())
             .with_resolver(Arc::clone(&resolver));

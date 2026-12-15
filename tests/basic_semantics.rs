@@ -43,7 +43,7 @@ fn run(
     let compiled = Compiler::new(&names, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_str(&sheet(body), "file:///basic/main.xsl")?;
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let transformation = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver);
@@ -204,7 +204,7 @@ fn two_alternatives_of_one_template_are_not_a_conflict() {
             "file:///basic/main.xsl",
         )
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     // `strict_recoverable` turns XTRE0540 into a hard error instead of taking
     // the recovery action, which is what makes the absence of a conflict
     // observable.
@@ -365,7 +365,7 @@ fn an_excluded_stylesheet_element_keeps_itself_and_loses_its_children() {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&source, "file:///basic/main.xsl")
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     // No template rule survives, so the built-in rules run and the result is
     // the string value of the source — not an error about the missing module.
     let outcome = compiled
@@ -455,7 +455,7 @@ fn xml_base_moves_the_base_uri_of_the_expression() {
         .with_resolver(Arc::clone(&resolver))
         .compile_str(&source, "file:///basic/main.xsl")
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)
@@ -744,7 +744,7 @@ fn an_initial_mode_no_template_names_is_still_xtde0045() {
             "file:///basic/main.xsl",
         )
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let result = compiled
         .transformation(&arena, TransformOptions::default())
         .with_initial_mode(xslt2::ModeKey::Named(xslt2::QName::local("nowhere")))

@@ -21,7 +21,7 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
+use xslt2::Arena;
 
 use xslt2::{
     Compiler, MemoryResolver, Resolver, SchemaContext, SourceValidation, TransformOptions,
@@ -125,7 +125,7 @@ fn run(main: &str, source: &str, validation: SourceValidation) -> Result<String,
     let compiled = Compiler::schema_aware(&context, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(MAIN)?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let transformation = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver);

@@ -12,8 +12,8 @@
 
 mod common;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltError, XsltFunctions};
 
 fn sheet(body: &str) -> String {
@@ -28,7 +28,7 @@ fn transform(sheet: &str, source: &str) -> Result<String, XsltError> {
     let compiled = Compiler::new(&names, &functions)
         .with_resolver(std::sync::Arc::new(MemoryResolver::new()))
         .compile_str(sheet, "urn:test:sheet.xsl")?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     let outcome = run.transform_source("urn:test:in.xml", source)?;
     compiled.serialize_primary(&outcome).map(common::body)
@@ -40,7 +40,7 @@ fn messages(sheet: &str, source: &str) -> Vec<String> {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(sheet, "urn:test:sheet.xsl")
         .expect("compile");
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     let outcome = run
         .transform_source("urn:test:in.xml", source)

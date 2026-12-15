@@ -166,7 +166,19 @@ Every result tree and every temporary tree (a variable's document, `xsl:document
 least about 5.6 KB of the transformation's arena, and the arena keeps it until it is dropped; a larger tree takes more,
 in pages of 256 nodes. Measured with `xsd-schema` 0.3.1: 1,000 one-element result documents, or 1,000 one-element
 temporary trees, used 5.6 MB of the arena, which had reserved 8.4 MB (it grows in chunks that double); 10,000 used
-55.5 MB (67.1 MB reserved). Dropping the `Outcome`, the `Transformation` and the arena frees everything a run built.
+55.5 MB (67.1 MB reserved). Dropping the arena frees every tree of the run.
+
+### Memory of a long-running process
+
+The `NameTable` is not part of the arena. It keeps every distinct string that was used as a local name, a prefix or a
+namespace URI in a stylesheet or a document, and never removes one: the documents of one vocabulary stop adding to it
+soon, but documents that bring new names (generated prefixes are enough) make it grow for as long as they come. 10,000
+documents with a new prefix each added about 0.6 MB, 10,000 with a new name, prefix and namespace each about 1.4 MB.
+
+A service that reads documents it does not control watches `NameTable::heap_bytes()` and, above a limit of its own,
+starts over with a new `NameTable` and compiles its stylesheets again: a compiled stylesheet borrows its table. A
+schema-aware stylesheet uses the table of its `SchemaContext` (`schema_set().name_table`), so there the context is built
+again as well.
 
 ### Regular expressions and collations
 
@@ -217,6 +229,7 @@ A host bounds them from outside:
   channel's `recv_timeout`; `run_on_large_stack` itself waits for its job). The job cannot be stopped: Rust has no
   way to kill a thread, so it runs until the transformation ends. A separate process, which the host can kill, is
   the only hard bound.
-- **Memory.** One arena per run, dropped after the run; a process with an operating-system memory limit for untrusted
+- **Memory.** One arena per run, dropped after the run; a new `NameTable` when the old one has grown
+  ([above](#memory-of-a-long-running-process)); a process with an operating-system memory limit for untrusted
   stylesheets.
 - **Input.** A resolver that caps the size and the number of the resources it serves, and checks their depth.

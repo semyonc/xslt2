@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "urn:example:sheet", // the stylesheet's base URI
     )?;
 
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let run = sheet.transformation(&arena, TransformOptions::default());
     let outcome = run.transform_source(
         "urn:example:order",
@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let functions = XsltFunctions::new();
     let sheet = Compiler::new(&names, &functions).compile_file(Path::new("report.xsl"))?;
 
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         // The base output URI: `xsl:result-document href="…"` resolves against it.
         base_output_uri: Some("file:///data/out/".into()),
@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;                                              // XTSE0220 for an invalid schema
     let sheet = Compiler::schema_aware(&context, &functions).compile_file(Path::new("report.xsl"))?;
 
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         source_validation: SourceValidation::Strict, // also for doc() and document()
         ..Default::default()

@@ -1173,7 +1173,7 @@ enum Lookup {
 
 #[cfg(test)]
 mod tests {
-    use bumpalo::Bump;
+    use crate::Arena;
     use xsd_schema::document::{build_typed_document, BufferDocumentOptions};
     use xsd_schema::namespace::{NameTable, QualifiedName};
     use xsd_schema::pipeline::load_and_process_schema;
@@ -1206,7 +1206,7 @@ mod tests {
                 "file:///guard.xsl",
             )
             .expect("the stylesheet compiles");
-        let arena = Bump::new();
+        let arena = Arena::new();
         for strict in [false, true] {
             let options = TransformOptions {
                 strict_recoverable: strict,
@@ -1256,7 +1256,7 @@ mod tests {
                 "file:///payload.xsl",
             )
             .expect("the stylesheet compiles");
-        let arena = Bump::new();
+        let arena = Arena::new();
         let run = sheet.transformation(&arena, TransformOptions::default());
         let failure = XsltError::not_implemented("a construct", "some-feature");
         let back = run.xpath_error(failure.clone().into_xpath_error());
@@ -1282,15 +1282,15 @@ mod tests {
       </xs:element>
     </xs:schema>"#;
 
-    fn typed<'a>(arena: &'a Bump, schema_set: &'a SchemaSet) -> Nav<'a> {
+    fn typed<'a>(arena: &'a Arena<'a>, schema_set: &'a SchemaSet) -> Nav<'a> {
         let doc = build_typed_document(
             r#"<r n="7"><item>42</item></r>"#.as_bytes(),
-            arena,
+            arena.bump(),
             schema_set,
             BufferDocumentOptions::default(),
         )
         .expect("a schema-validated document");
-        arena.alloc(doc).create_navigator()
+        arena.keep(doc).create_navigator()
     }
 
     fn schema() -> SchemaSet {
@@ -1351,7 +1351,7 @@ mod tests {
     #[test]
     fn a_typed_element_fails_the_untyped_test_and_passes_the_anytype_test() {
         let schema_set = schema();
-        let arena = Bump::new();
+        let arena = Arena::new();
         let mut nav = typed(&arena, &schema_set);
         assert!(nav.move_to_first_child());
         assert!(nav.move_to_first_child());
@@ -1395,7 +1395,7 @@ mod tests {
     #[test]
     fn a_typed_attribute_fails_the_untyped_atomic_test() {
         let schema_set = schema();
-        let arena = Bump::new();
+        let arena = Arena::new();
         let mut nav = typed(&arena, &schema_set);
         assert!(nav.move_to_first_child());
         assert!(nav.move_to_first_attribute());
@@ -1432,14 +1432,14 @@ mod tests {
     #[test]
     fn an_untyped_element_and_attribute_pass_both_spellings() {
         let names = xsd_schema::namespace::NameTable::new();
-        let arena = Bump::new();
+        let arena = Arena::new();
         let doc = xsd_schema::document::BufferDocument::from_reader_default(
             r#"<r n="7"><item>42</item></r>"#.as_bytes(),
-            &arena,
+            arena.bump(),
             &names,
         )
         .expect("a plain parse");
-        let root: Nav<'_> = arena.alloc(doc).create_navigator();
+        let root: Nav<'_> = arena.keep(doc).create_navigator();
         // A basic processor's context: no schema set.
         let cx = XPathContext::new(&names);
 
@@ -1482,7 +1482,7 @@ mod tests {
     /// Moved from the integration tests when `Transformation::matches`
     /// became crate-internal.
     mod stack_guard {
-        use bumpalo::Bump;
+        use crate::Arena;
         use xsd_schema::namespace::NameTable;
         use xsd_schema::navigator::DomNavigator;
 
@@ -1527,7 +1527,7 @@ mod tests {
                         .find_map(|rule| rule.pattern)
                         .map(|id| compiled.pattern(id))
                         .expect("the r[f:g(1000)] rule");
-                    let arena = Bump::new();
+                    let arena = Arena::new();
                     let run = compiled.transformation(&arena, TransformOptions::default());
                     let doc = run.load_document("urn:in", "<r/>")?;
                     let mut node = run

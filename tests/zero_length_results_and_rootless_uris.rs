@@ -30,7 +30,7 @@ fn with_outcome<R>(
     let compiled = Compiler::new(&names, &functions)
         .compile_str(text, SHEET_URI)
         .unwrap_or_else(|e| panic!("static error {e:?}"));
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     let summary = |outcome: &Result<Outcome<'_>, xslt2::XsltError>| match outcome {
         Ok(o) => format!(

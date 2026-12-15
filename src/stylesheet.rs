@@ -10,7 +10,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use bumpalo::Bump;
 use xsd_schema::document::{BufferDocument, BufferDocumentOptions};
 use xsd_schema::namespace::context::NamespaceContextSnapshot;
 use xsd_schema::namespace::NameTable;
@@ -18,6 +17,7 @@ use xsd_schema::navigator::{DomNavigator, DomNodeType, NamespaceAxisScope};
 use xsd_schema::xpath::functions::effective_boolean_value;
 use xsd_schema::xpath::{XPathContext, XPathExpr};
 
+use crate::arena::Arena;
 use crate::collation::{uca_not_implemented, CollationRegistry};
 use crate::error::{codes, Location, XsltError};
 use crate::functions::{StaticEvaluator, XsltFunctions};
@@ -386,7 +386,7 @@ impl<'t> ModuleSet<'t> {
 
 /// Loads a module graph into `arena`.
 pub struct Loader<'a, 't> {
-    arena: &'t Bump,
+    arena: &'t Arena<'t>,
     names: &'t NameTable,
     resolver: &'a dyn Resolver,
     /// The function catalog a `use-when` expression is compiled against (§3.12).
@@ -413,7 +413,7 @@ pub struct Loader<'a, 't> {
 
 impl<'a, 't> Loader<'a, 't> {
     pub fn new(
-        arena: &'t Bump,
+        arena: &'t Arena<'t>,
         names: &'t NameTable,
         resolver: &'a dyn Resolver,
         functions: &'a XsltFunctions,
@@ -544,7 +544,7 @@ impl<'a, 't> Loader<'a, 't> {
         };
         let doc = BufferDocument::from_reader(
             text.as_bytes(),
-            self.arena,
+            self.arena.bump(),
             self.names,
             BufferDocumentOptions {
                 track_source_locations: true,
@@ -553,7 +553,7 @@ impl<'a, 't> Loader<'a, 't> {
             None,
         )
         .map_err(|e| resolver::load_failed(uri, &e.to_string()))?;
-        let doc: &'t BufferDocument<'t> = self.arena.alloc(doc);
+        let doc = self.arena.keep(doc);
         let root = match &fragment {
             None => None,
             Some(fragment) => Some(find_by_id(doc, fragment).ok_or_else(|| {

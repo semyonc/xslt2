@@ -12,10 +12,10 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::ids::TypeKey;
 use xsd_schema::navigator::DomNavigator;
 use xsd_schema::SchemaSet;
+use xslt2::Arena;
 
 use xslt2::error::codes;
 use xslt2::{
@@ -174,7 +174,7 @@ fn run_with<T>(
     let compiled = Compiler::schema_aware(&context, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(MAIN)?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let transformation = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver);

@@ -34,7 +34,7 @@
 //!
 //! **Ownership.** The caller owns what a compilation borrows — the name table
 //! (or, in schema-aware mode, the [`SchemaContext`], which owns its own) and
-//! the [`XsltFunctions`] — and the arena ([`bumpalo::Bump`]) a transformation
+//! the [`XsltFunctions`] — and the [`Arena`] a transformation
 //! builds its documents in. A [`CompiledStylesheet`] is immutable and can run
 //! any number of transformations, one after the other or each with its own
 //! arena; the result trees of a run live in its arena. A [`Compiler`], a
@@ -60,7 +60,7 @@
 //!     "urn:example:sheet", // the stylesheet's base URI
 //! )?;
 //!
-//! let arena = xslt2::bumpalo::Bump::new();
+//! let arena = xslt2::Arena::new();
 //! let run = sheet.transformation(&arena, TransformOptions::default());
 //! let outcome = run.transform_source(
 //!     "urn:example:order",
@@ -109,7 +109,7 @@
 //! let names = NameTable::new();
 //! let functions = XsltFunctions::new();
 //! let sheet = Compiler::new(&names, &functions).compile_file(&dir.join("split.xsl"))?;
-//! let arena = xslt2::bumpalo::Bump::new();
+//! let arena = xslt2::Arena::new();
 //! let options = TransformOptions {
 //!     // A directory: the trailing `/` makes `href="chapter-1.xml"` a file in it.
 //!     base_output_uri: Some(format!("{}/", path_to_uri(&dir.join("out")))),
@@ -155,7 +155,7 @@
 //!        </xsl:stylesheet>"#,
 //!     "urn:example:sheet",
 //! )?;
-//! let arena = xslt2::bumpalo::Bump::new();
+//! let arena = xslt2::Arena::new();
 //!
 //! // A named template as the entry point, with no source document, and a
 //! // stylesheet parameter (§9.5) set by the host.
@@ -214,7 +214,7 @@
 //! let sheet = Compiler::new(&names, &functions)
 //!     .with_resolver(resolver)
 //!     .compile_uri("http://example.com/xsl/main.xsl")?;
-//! let arena = xslt2::bumpalo::Bump::new();
+//! let arena = xslt2::Arena::new();
 //! let outcome = sheet
 //!     .transformation(&arena, TransformOptions::default()) // document() reads from `resolver` too
 //!     .transform_source("urn:example:in", "<doc/>")?;
@@ -260,7 +260,7 @@
 //! let sheet = Compiler::schema_aware(&context, &functions)
 //!     .compile_str(stylesheet, "urn:example:sheet")?;
 //!
-//! let arena = xslt2::bumpalo::Bump::new();
+//! let arena = xslt2::Arena::new();
 //! let options = TransformOptions {
 //!     source_validation: SourceValidation::Strict,
 //!     ..TransformOptions::default()
@@ -307,7 +307,7 @@
 //!          <xsl:sequence select="error(QName('urn:example:errors', 'e:no-total'), 'no total')"/>
 //!        </xsl:template>"#,
 //! )?;
-//! let arena = xslt2::bumpalo::Bump::new();
+//! let arena = xslt2::Arena::new();
 //! let error = sheet
 //!     .transformation(&arena, TransformOptions::default())
 //!     .transform_source("urn:example:in", "<doc/>")
@@ -363,7 +363,7 @@
 //!        </xsl:stylesheet>"#,
 //!     "urn:example:sheet",
 //! )?;
-//! let arena = xslt2::bumpalo::Bump::new();
+//! let arena = xslt2::Arena::new();
 //! let outcome = sheet
 //!     .transformation(&arena, TransformOptions::default())
 //!     .transform_source("urn:example:in", "<l><w>ccc</w><w>a</w><w>bb</w></l>")?;
@@ -408,7 +408,7 @@
 //!            </xsl:stylesheet>"#,
 //!         "urn:example:deep",
 //!     )?;
-//!     let arena = xslt2::bumpalo::Bump::new();
+//!     let arena = xslt2::Arena::new();
 //!     let outcome = sheet
 //!         .transformation(&arena, TransformOptions::default())
 //!         .with_initial_template(xslt2::QName::local("count"))
@@ -455,6 +455,7 @@
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]
 
+mod arena;
 pub mod collation;
 mod compile;
 pub mod error;
@@ -478,7 +479,8 @@ mod store;
 mod stylesheet;
 mod whitespace;
 
-/// The arena a transformation builds its documents in ([`bumpalo::Bump`]).
+pub use arena::Arena;
+/// The crate of the [`Bump`](bumpalo::Bump) inside an [`Arena`].
 pub use bumpalo;
 /// The XPath 2.0 engine, the data model and XML Schema validation this crate
 /// is built on.

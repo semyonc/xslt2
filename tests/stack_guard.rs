@@ -18,8 +18,8 @@ mod common;
 use std::process::Command;
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 use xslt2::{
     Compiler, MemoryResolver, SchemaContext, SourceValidation, TransformOptions, XsltError,
     XsltFunctions,
@@ -97,7 +97,7 @@ fn transform(
         Compiler::new(&names, &functions).with_resolver(resolver)
     };
     let compiled = compiler.compile_uri(SHEET_URI)?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled.transformation(&arena, options);
     let outcome = run.transform_source("urn:in", source)?;
     compiled.serialize_primary(&outcome).map(common::body)

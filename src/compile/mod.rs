@@ -1,7 +1,7 @@
 //! The compiler: stylesheet modules → declaration tables and `Instruction`
 //! trees (§7).
 //!
-//! One compilation owns a `bumpalo::Bump` in which every module's
+//! One compilation owns an [`Arena`] in which every module's
 //! `BufferDocument` lives; the [`CompiledStylesheet`] it produces borrows only
 //! the caller's [`NameTable`] and [`XsltFunctions`], so the arena is dropped as
 //! soon as `compile_*` returns.
@@ -29,10 +29,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
 use xsd_schema::xpath::XPathContext;
 
+use crate::arena::Arena;
 use crate::error::XsltError;
 use crate::functions::{StylesheetCatalog, StylesheetFunctionTable, XsltFunctions};
 use crate::model::*;
@@ -172,7 +172,7 @@ impl<'a> Compiler<'a> {
         // Everything the compilation does happens below this frame, so the
         // stack it uses is measured from here (`StackGuard::check_compilation`).
         let stack = StackGuard::here();
-        let arena = Bump::new();
+        let arena = Arena::new();
         // SAFETY-free lifetime note: `modules` borrows `arena`, and every value
         // that escapes this function is owned, so the arena dies here.
         let modules = Loader::new(&arena, self.names, self.resolver.as_ref(), self.functions)

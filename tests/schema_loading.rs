@@ -14,9 +14,9 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::document::{build_typed_document, BufferDocumentOptions};
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::error::codes;
 use xslt2::{
@@ -123,7 +123,7 @@ fn run_sa_over(main: &str, files: &[(&str, &str)], source: &str) -> Outcome {
         .compile_uri(MAIN)
         .map_err(|e| (Stage::Compile, e))?;
     assert!(compiled.is_schema_aware());
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source(SOURCE, source)
@@ -144,7 +144,7 @@ fn run_basic(main: &str, files: &[(&str, &str)]) -> Outcome {
         .compile_uri(MAIN)
         .map_err(|e| (Stage::Compile, e))?;
     assert!(!compiled.is_schema_aware());
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source(SOURCE, "<doc/>")
@@ -1013,10 +1013,10 @@ fn a_typed_input_tree_of_the_contexts_set_is_accepted_in_schema_aware_mode() {
         .with_resolver(resolver)
         .compile_uri(MAIN)
         .expect("the stylesheet compiles");
-    let arena = Bump::new();
+    let arena = Arena::new();
     let doc = build_typed_document(
         "<n>5</n>".as_bytes(),
-        &arena,
+        arena.bump(),
         context.schema_set(),
         BufferDocumentOptions::default(),
     )

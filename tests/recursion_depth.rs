@@ -13,8 +13,8 @@
 //! `RECURSION_DEPTH` and `RECURSION_STACK` to repeat the measurement.
 mod common;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 use xslt2::{Compiler, TransformOptions, XsltFunctions};
 
 fn run(depth: u64) -> Result<String, xslt2::XsltError> {
@@ -36,7 +36,7 @@ fn run(depth: u64) -> Result<String, xslt2::XsltError> {
     let names = NameTable::new();
     let functions = XsltFunctions::new();
     let compiled = Compiler::new(&names, &functions).compile_str(&s, "urn:recursion")?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     let outcome = run.transform_source("urn:in", "<doc/>")?;
     compiled.serialize_primary(&outcome).map(common::body)
@@ -90,7 +90,7 @@ fn a_deeply_nested_body_recurses() {
         let compiled = Compiler::new(&names, &functions)
             .compile_str(&sheet, "urn:nested")
             .expect("compile");
-        let arena = Bump::new();
+        let arena = Arena::new();
         let run = compiled.transformation(&arena, TransformOptions::default());
         let outcome = run
             .transform_source("urn:in", "<doc/>")

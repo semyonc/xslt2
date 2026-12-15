@@ -18,8 +18,8 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::collation::Collation;
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltError, XsltFunctions};
@@ -35,7 +35,7 @@ fn run_with(functions: &XsltFunctions, sheet: &str, source: &str) -> Result<Stri
     let compiled = Compiler::new(&names, functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_str(sheet, "file:///collation/main.xsl")?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)

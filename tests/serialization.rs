@@ -33,7 +33,7 @@ fn run_modules(main: &str, modules: &[(&str, &str)]) -> Result<String, XsltError
     let compiled = Compiler::new(&names, &functions)
         .with_resolver(Arc::new(mem))
         .compile_str(main, "file:///serialization/main.xsl")?;
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source("file:///serialization/in.xml", "<doc/>")?;
@@ -678,7 +678,7 @@ fn utf_16_and_the_encoding_phase() {
             "urn:serialization",
         )
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source("urn:in", "<doc/>")

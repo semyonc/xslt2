@@ -86,6 +86,7 @@ use xsd_schema::{
     SchemaResult, SchemaSet, TypeKey, XsdVersion,
 };
 
+use crate::arena::Arena;
 use crate::error::{codes, Location, XsltError};
 use crate::functions::XsltFunctions;
 use crate::names::{XSD_NS, XSLT_NS};
@@ -132,7 +133,7 @@ const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 ///     .build()?;
 /// // The compiler reads the stylesheet through the context's resolver.
 /// let compiled = Compiler::schema_aware(&context, &functions).compile_uri("urn:sheet")?;
-/// let arena = bumpalo::Bump::new();
+/// let arena = xslt2::Arena::new();
 /// let outcome = compiled
 ///     .transformation(&arena, TransformOptions::default())
 ///     .transform_source("urn:in", "<doc/>")?;
@@ -536,7 +537,7 @@ impl SchemaContextBuilder {
         functions: &XsltFunctions,
     ) -> Result<Self, XsltError> {
         // The pre-scan's own arena and name table die here: only owned data leaves.
-        let arena = Bump::new();
+        let arena = Arena::new();
         let names = NameTable::new();
         let modules = Loader::new(&arena, &names, self.resolver.as_ref(), functions)
             .schema_aware(true)

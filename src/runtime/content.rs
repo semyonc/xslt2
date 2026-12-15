@@ -190,7 +190,7 @@ impl<'a, 't> Transformation<'a, 't> {
         self.eval_body(body, frame, cx, &mut out)?;
         out.end_document()?;
         let doc = out.into_inner().into_inner().finish()?;
-        let doc = self.store.borrow().arena().alloc(doc);
+        let doc = self.store.borrow().keep(doc);
         crate::receiver::serialize_document(doc)
     }
 }

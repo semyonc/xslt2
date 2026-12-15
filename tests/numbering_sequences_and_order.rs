@@ -38,7 +38,7 @@ fn out_over(text: &str, source: &str) -> String {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(text, "urn:numbering:sheet.xsl")
         .unwrap_or_else(|e| panic!("static error {}: {}", e.code, e.message));
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     let outcome = run
         .transform_source("urn:numbering:in.xml", source)

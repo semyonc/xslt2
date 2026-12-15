@@ -1058,7 +1058,7 @@ fn for_each_node<'t>(
 
 #[cfg(test)]
 mod tests {
-    use bumpalo::Bump;
+    use crate::Arena;
     use xsd_schema::namespace::NameTable;
 
     use crate::{Compiler, TransformOptions, XsltFunctions};
@@ -1079,7 +1079,7 @@ mod tests {
         let sheet = Compiler::new(&names, &functions)
             .compile_str(&main, "file:///keys/main.xsl")
             .expect("the stylesheet compiles");
-        let arena = Bump::new();
+        let arena = Arena::new();
         let run = sheet.transformation(&arena, TransformOptions::default());
         run.transform_source("file:///keys/in.xml", "<doc><r/><r/></doc>")
             .expect("the run succeeds");

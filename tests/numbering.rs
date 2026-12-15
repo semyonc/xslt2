@@ -43,7 +43,7 @@ fn run_over(text: &str, source: &str) -> Result<String, Failure> {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(text, "urn:numbering:sheet.xsl")
         .map_err(|e| Failure::Static(e.code))?;
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     let outcome = run
         .transform_source("urn:numbering:in.xml", source)
@@ -1108,7 +1108,7 @@ fn an_initial_template_without_a_source_has_no_context_node() {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&text, "urn:numbering:sheet.xsl")
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let run = compiled
         .transformation(&arena, TransformOptions::default())
         .with_initial_template(QName::local("main"));

@@ -22,7 +22,7 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
+use xslt2::Arena;
 
 use xsd_schema::namespace::NameTable;
 use xslt2::error::codes;
@@ -128,7 +128,7 @@ fn run_with(version: XsdVersion, main: &str, source: &str, validation: SourceVal
         Ok(compiled) => compiled,
         Err(e) => return failed(e),
     };
-    let arena = Bump::new();
+    let arena = Arena::new();
     let transformation = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver);
@@ -619,7 +619,7 @@ fn run_basic(main: &str, implicit_timezone: Option<TimezoneOffset>) -> (String, 
     let compiled = Compiler::new(&names, &functions)
         .compile_str(main, "file:///fu/tz.xsl")
         .unwrap_or_else(|e| panic!("compiles: {e}"));
-    let arena = Bump::new();
+    let arena = Arena::new();
     let options = TransformOptions {
         implicit_timezone,
         base_output_uri: Some("file:///fu/out/".into()),
@@ -807,7 +807,7 @@ fn an_implicit_timezone_out_of_range_is_refused() {
         .compile_str(&main, "file:///fu/tz.xsl")
         .expect("compiles");
     for minutes in [14 * 60 + 1, -(14 * 60) - 1] {
-        let arena = Bump::new();
+        let arena = Arena::new();
         let options = TransformOptions {
             implicit_timezone: Some(TimezoneOffset(minutes)),
             ..Default::default()
@@ -821,7 +821,7 @@ fn an_implicit_timezone_out_of_range_is_refused() {
         };
     }
     for minutes in [14 * 60, -(14 * 60)] {
-        let arena = Bump::new();
+        let arena = Arena::new();
         let options = TransformOptions {
             implicit_timezone: Some(TimezoneOffset(minutes)),
             ..Default::default()
@@ -964,7 +964,7 @@ fn imports_under(main: &str, location: &str, dir: &str) -> Result<String, XsltEr
     let compiled = Compiler::schema_aware(&context, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(main)?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let transformation = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver);
@@ -1025,7 +1025,7 @@ fn run_at(
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(main.0)
         .unwrap_or_else(|e| panic!("compiles: {e}"));
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)

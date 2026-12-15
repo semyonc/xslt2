@@ -8,8 +8,8 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 use xslt2::{
     CompiledStylesheet, Compiler, MemoryResolver, QName, TransformOptions, XsltError, XsltFunctions,
 };
@@ -45,7 +45,7 @@ fn run_and_serialize<F>(
 where
     F: for<'a, 't> FnOnce(xslt2::Transformation<'a, 't>) -> xslt2::Transformation<'a, 't>,
 {
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver);
@@ -374,7 +374,7 @@ fn a_stylesheet_parameter_can_be_supplied_by_the_caller() {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&s, "urn:test:sheet.xsl")
         .unwrap();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled
         .transformation(&arena, TransformOptions::default())
         .with_param(
@@ -471,7 +471,7 @@ fn an_xsl_message_is_collected_and_terminate_yes_ends_the_run() {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&s, "urn:test:sheet.xsl")
         .unwrap();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     let outcome = run.transform_source("urn:test:in.xml", "<doc/>").unwrap();
     assert_eq!(outcome.messages.len(), 1);
@@ -661,7 +661,7 @@ fn a_named_template_can_be_the_entry_point() {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&s, "urn:test:sheet.xsl")
         .unwrap();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled
         .transformation(&arena, TransformOptions::default())
         .with_initial_template(QName::local("main"));
@@ -675,7 +675,7 @@ fn a_named_template_can_be_the_entry_point() {
     );
 
     // §6: a name that is not declared is XTDE0040.
-    let arena2 = Bump::new();
+    let arena2 = Arena::new();
     let run = compiled
         .transformation(&arena2, TransformOptions::default())
         .with_initial_template(QName::local("nope"));

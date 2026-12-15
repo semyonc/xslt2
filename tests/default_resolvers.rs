@@ -57,7 +57,7 @@ fn a_transformation_reads_through_the_resolver_its_stylesheet_was_compiled_with(
         .with_resolver(Arc::new(memory("memory")))
         .compile_uri(MAIN_URI)
         .expect("compiles from memory");
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     // No `with_resolver`: the compiler's resolver is the default.
     let outcome = sheet
         .transformation(&arena, TransformOptions::default())
@@ -77,7 +77,7 @@ fn with_resolver_overrides_the_compilers_resolver() {
     let sheet = compiler
         .compile_uri(MAIN_URI)
         .expect("compiles from memory");
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = sheet
         .transformation(&arena, TransformOptions::default())
         .with_resolver(Arc::new(memory("transformation")))
@@ -120,7 +120,7 @@ fn a_compiler_without_a_resolver_reads_files_and_so_do_its_transformations() {
     let result = Compiler::new(&names, &functions)
         .compile_file(&dir.join("main.xsl"))
         .and_then(|sheet| {
-            let arena = xslt2::bumpalo::Bump::new();
+            let arena = xslt2::Arena::new();
             let outcome = sheet
                 .transformation(&arena, TransformOptions::default())
                 .transform_source("urn:example:in", "<doc/>")?;
@@ -164,7 +164,7 @@ fn a_schema_aware_transformation_reads_and_validates_through_the_compilers_resol
         .with_resolver(resolver)
         .compile_uri(MAIN_URI)
         .expect("compiles from memory");
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         source_validation: SourceValidation::Strict,
         ..TransformOptions::default()
@@ -227,7 +227,7 @@ fn schema_memory(from: &str) -> MemoryResolver {
 /// Runs a compiled schema-aware stylesheet over a small source, with the
 /// transformation's default resolver.
 fn run_text(sheet: &xslt2::CompiledStylesheet<'_>) -> Result<String, xslt2::XsltError> {
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = sheet
         .transformation(&arena, TransformOptions::default())
         .transform_source("urn:example:in", "<doc/>")?;

@@ -10,8 +10,8 @@ mod common;
 
 use std::sync::{Arc, Mutex};
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::error::codes;
 use xslt2::{
@@ -97,7 +97,7 @@ fn run_against(context: &SchemaContext, main: &str, resolver: Arc<dyn Resolver>)
         .with_resolver(resolver)
         .compile_uri(main)
         .map_err(|e| (Stage::Compile, e))?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source("urn:in", "<doc/>")

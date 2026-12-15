@@ -204,7 +204,7 @@ impl<'a, 't> Transformation<'a, 't> {
 
 #[cfg(test)]
 mod tests {
-    use bumpalo::Bump;
+    use crate::Arena;
     use xsd_schema::namespace::NameTable;
 
     use crate::{Compiler, TransformOptions, XsltFunctions};
@@ -225,7 +225,7 @@ mod tests {
         let sheet = Compiler::new(&names, &functions)
             .compile_str(&main, "file:///sessions/main.xsl")
             .expect("the stylesheet compiles");
-        let arena = Bump::new();
+        let arena = Arena::new();
         let run = sheet.transformation(&arena, TransformOptions::default());
         let ok = run
             .transform_source("file:///sessions/in.xml", "<doc/>")

@@ -3,7 +3,7 @@
 //! `xsl:analyze-string` regular expression tells (§15.1), formerly a doctest
 //! of `RegexSource`. Both became crate-internal with the instruction tree.
 
-use bumpalo::Bump;
+use crate::Arena;
 use xsd_schema::namespace::NameTable;
 
 use crate::model::RegexSource;
@@ -74,7 +74,7 @@ fn a_function_set_reused_across_compilations_keeps_them_apart() {
         );
         assert_eq!(third.err().map(|e| e.code), Some("XPST0017".to_string()));
         let run_one = |compiled: &crate::CompiledStylesheet<'_>| {
-            let arena = Bump::new();
+            let arena = Arena::new();
             let outcome = compiled
                 .transformation(&arena, TransformOptions::default())
                 .transform_source("urn:in", "<doc/>")

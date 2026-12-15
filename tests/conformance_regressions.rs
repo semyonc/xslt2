@@ -9,8 +9,8 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::{Compiler, MemoryResolver, QName, TransformOptions, XsltError, XsltFunctions};
 
@@ -45,7 +45,7 @@ fn run_sheet_with_options(
     let compiled = Compiler::new(&names, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_str(sheet, "file:///core/main.xsl")?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, options)
         .with_resolver(resolver)
@@ -59,7 +59,7 @@ fn run_main(body: &str) -> Result<String, XsltError> {
     let functions = XsltFunctions::new();
     let compiled =
         Compiler::new(&names, &functions).compile_str(&sheet(body), "file:///core/main.xsl")?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_initial_template(QName::local("main"))
@@ -533,7 +533,7 @@ fn an_unmatched_dot_dot_is_removed_when_resolving_under_a_scheme() {
             "urn:a",
         )
         .unwrap();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_initial_template(QName::local("main"))
