@@ -30,6 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   standard says so, and nine more families of decimal digits number with
   `xsl:number` (Garay, Myanmar Pao, Myanmar Eastern Pwo Karen, Sunuwar, Gurung
   Khema, Kirat Rai, Outlined, Ol Onal, Tolong Siki).
+- Writing a result costs less. The start tags of a final result tree go to the
+  tree builder whole, with names interned when the stylesheet is compiled, and
+  the serializer writes names and values without copying them first. An
+  identity transformation of a 3 MB document takes about 38 % less time from
+  parsing to serialized bytes, one that renames elements through template rules
+  about 30 % less; a transformation that spends its time in expressions gains
+  little.
+- `xsl:copy` of an element into a result tree no longer works out a base URI
+  the copy does not keep, which took time proportional to the element's depth.
 - Requires `xsd-schema` 0.3.1 or later for documents built in pages of 256
   nodes instead of 4,096. Every result tree and every temporary tree now costs
   at least about 5.6 KB of the transformation's arena instead of about 116 KB:

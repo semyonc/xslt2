@@ -1,6 +1,8 @@
 //! Evaluating the instruction tree (§11): one `match` over
 //! [`InstructionKind`], pushing into a [`Receiver`].
 
+use std::borrow::Cow;
+
 use xsd_schema::navigator::{DomNavigator, DomNodeType, NamespaceAxisScope};
 use xsd_schema::xpath::functions::XPathValue;
 use xsd_schema::xpath::XmlItem;
@@ -262,7 +264,7 @@ impl<'a, 't> Transformation<'a, 't> {
                 }
                 self.attribute_sets(attr_sets, frame, cx, out)?;
                 for (attr_name, avt) in attrs {
-                    let value = self.avt(avt, frame, cx)?;
+                    let value = self.avt_text(avt, frame, cx)?;
                     out.attribute(
                         attr_name,
                         &constructed_attribute_value(attr_name, value),
@@ -368,7 +370,7 @@ impl<'a, 't> Transformation<'a, 't> {
                 )?;
                 let prefix = if uri.is_empty() { "" } else { prefix };
                 let name = Name::qualified(prefix, local, &uri);
-                let text = constructed_attribute_value(&name, text);
+                let text = constructed_attribute_value(&name, text.into()).into_owned();
                 let (text, binding) = self.validate_attribute(validation, &name, text)?;
                 out.attribute(&name, &text, binding)
             }
@@ -631,7 +633,7 @@ impl<'a, 't> Transformation<'a, 't> {
                     self.check_namespace_sensitive_copy(&nav, false)?;
                 }
                 out.validation_boundary(boundary)?;
-                out.start_element(&Name::of(&nav), None, false)?;
+                out.start_element_like(&nav)?;
                 // §11.9.1: "The base URI of a node is copied, except in the
                 // case of an element node having an xml:base attribute, in
                 // which case the base URI of the new node is taken as the value
@@ -639,11 +641,13 @@ impl<'a, 't> Transformation<'a, 't> {
                 // the base URI of the xsl:copy instruction." It matters only
                 // for a copy that stays parentless: one attached to a parent
                 // "inherits its base URI from its parent node".
-                let base = match attr_ns(&nav, XML_NS, "base") {
-                    Some(xml_base) => crate::resolver::resolve_uri(instruction_base, &xml_base),
-                    None => crate::stylesheet::node_base_uri(&nav, instruction_base),
-                };
-                out.element_base_uri(&base)?;
+                if out.needs_element_base_uri() {
+                    let base = match attr_ns(&nav, XML_NS, "base") {
+                        Some(xml_base) => crate::resolver::resolve_uri(instruction_base, &xml_base),
+                        None => crate::stylesheet::node_base_uri(&nav, instruction_base),
+                    };
+                    out.element_base_uri(&base)?;
+                }
                 if !namespaces.inherit {
                     out.no_inherit_namespaces()?;
                 }
@@ -894,9 +898,12 @@ fn repair_pi_data(data: &str) -> String {
 /// The is-id property is the tree builder's business (it registers every
 /// `xml:id`); the normalization is this crate's. A *copied* `xml:id` is left as
 /// it is — §11.9.1 makes normalizing it implementation-defined.
-fn constructed_attribute_value(name: &Name, value: String) -> String {
+fn constructed_attribute_value<'v>(name: &Name, value: Cow<'v, str>) -> Cow<'v, str> {
     if name.uri == XML_NS && name.local == "id" {
-        whitespace::tokens(&value).collect::<Vec<_>>().join(" ")
+        whitespace::tokens(&value)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into()
     } else {
         value
     }

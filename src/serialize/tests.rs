@@ -82,3 +82,74 @@ fn deep_trees_serialize_in_linear_time() {
         elapsed
     });
 }
+
+/// Text and attribute values are written in runs, not character by character:
+/// every character XML 1.0 allows, each after an ordinary one, comes out as
+/// the escaping rules say, in an encoding that holds all of them and in one
+/// that does not.
+#[test]
+fn every_character_is_escaped_as_the_rules_say() {
+    let all: String = ('\t'..=char::MAX)
+        .filter(|&c| c >= ' ' || matches!(c, '\t' | '\n' | '\r'))
+        .filter(|&c| !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
+        .flat_map(|c| ['x', c])
+        .collect();
+    let expected = |attribute: bool, ascii: bool| -> String {
+        let mut out = String::new();
+        for c in all.chars() {
+            match c {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' if attribute => out.push_str("&#34;"),
+                '\t' if attribute => out.push_str("&#x9;"),
+                '\n' if attribute => out.push_str("&#xA;"),
+                '\r' => out.push_str("&#xD;"),
+                '\u{7F}'..='\u{9F}' | '\u{2028}' => out.push_str(&format!("&#{};", c as u32)),
+                c if ascii && !c.is_ascii() => out.push_str(&format!("&#{};", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out
+    };
+
+    let arena = bumpalo::Bump::new();
+    let names = NameTable::new();
+    let mut b =
+        BufferDocumentBuilder::new(&arena, &names, None, BufferDocumentOptions::default()).unwrap();
+    b.start_element("e", "", "", &[]).unwrap();
+    b.attribute("a", "", "", &all).unwrap();
+    b.end_of_attributes();
+    b.text(&all);
+    b.end_element().unwrap();
+    let doc = b.finalize().unwrap();
+    for (encoding, ascii) in [("UTF-8", false), ("US-ASCII", true)] {
+        let mut definition = OutputDefinition::default();
+        definition.method.set(OutputMethod::Xml, 1);
+        definition.omit_xml_declaration.set(true, 1);
+        definition.indent.set(false, 1);
+        definition.encoding.set(encoding.into(), 1);
+        let text = serialize(
+            &doc.create_navigator(),
+            &definition,
+            TreeContext::default(),
+            None,
+        )
+        .unwrap();
+        let wanted = format!(
+            "<e a=\"{}\">{}</e>",
+            expected(true, ascii),
+            expected(false, ascii)
+        );
+        // Not `assert_eq!`: the texts are several megabytes long.
+        if let Some(at) = text.bytes().zip(wanted.bytes()).position(|(a, b)| a != b) {
+            let near = |s: &str| String::from_utf8_lossy(&s.as_bytes()[at..at + 12]).into_owned();
+            panic!(
+                "{encoding}: {:?} for {:?} at {at}",
+                near(&text),
+                near(&wanted)
+            );
+        }
+        assert_eq!(text.len(), wanted.len(), "{encoding}");
+    }
+}

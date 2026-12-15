@@ -1,6 +1,8 @@
 //! The serialization parameters of one result tree: an output definition
 //! resolved against the tree it serializes and checked.
 
+use std::borrow::Cow;
+
 use unicode_normalization::UnicodeNormalization;
 use xsd_schema::navigator::{DomNavigator, DomNodeType};
 
@@ -78,14 +80,14 @@ impl Normalization {
     }
 
     /// `text` in this normalization form.
-    pub(crate) fn apply(self, text: &str) -> String {
-        match self {
-            Normalization::None => text.to_string(),
+    pub(crate) fn apply(self, text: &str) -> Cow<'_, str> {
+        Cow::Owned(match self {
+            Normalization::None => return Cow::Borrowed(text),
             Normalization::Nfc => text.nfc().collect(),
             Normalization::Nfd => text.nfd().collect(),
             Normalization::Nfkc => text.nfkc().collect(),
             Normalization::Nfkd => text.nfkd().collect(),
-        }
+        })
     }
 }
 

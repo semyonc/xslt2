@@ -85,6 +85,14 @@ impl Encoding {
         }
     }
 
+    /// Whether every character can be written in this encoding as it stands.
+    pub(crate) fn represents_all(self) -> bool {
+        match self {
+            Encoding::UsAscii | Encoding::Latin1 => false,
+            Encoding::Utf8 | Encoding::Utf16 | Encoding::Utf16Be | Encoding::Utf16Le => true,
+        }
+    }
+
     /// Whether the encoding has a byte order mark the `byte-order-mark`
     /// parameter can ask for (Serialization §3: "If the encoding defines no
     /// Byte Order Mark, or if the Byte Order Mark is prohibited for the specific
@@ -104,7 +112,7 @@ impl Encoding {
     /// as octets. Every character of `text` must be representable — the
     /// serializer has already turned the others into references or errors — so
     /// a character outside the encoding is an internal error.
-    pub(crate) fn encode(self, text: &str) -> Result<Vec<u8>, XsltError> {
+    pub(crate) fn encode(self, text: String) -> Result<Vec<u8>, XsltError> {
         let narrow = |limit: u32| -> Result<Vec<u8>, XsltError> {
             text.chars()
                 .map(|c| {
@@ -120,7 +128,7 @@ impl Encoding {
                 .collect()
         };
         Ok(match self {
-            Encoding::Utf8 => text.as_bytes().to_vec(),
+            Encoding::Utf8 => text.into_bytes(),
             Encoding::Utf16 | Encoding::Utf16Be => {
                 text.encode_utf16().flat_map(|u| u.to_be_bytes()).collect()
             }
@@ -161,12 +169,15 @@ mod tests {
 
     #[test]
     fn the_encoding_phase_writes_octets() {
-        assert_eq!(Encoding::Latin1.encode("é").unwrap(), [0xE9]);
+        assert_eq!(Encoding::Latin1.encode("é".to_string()).unwrap(), [0xE9]);
         assert_eq!(
-            Encoding::Utf16.encode("\u{FEFF}a").unwrap(),
+            Encoding::Utf16.encode("\u{FEFF}a".to_string()).unwrap(),
             [0xFE, 0xFF, 0, 0x61]
         );
-        assert_eq!(Encoding::Utf16Le.encode("a").unwrap(), [0x61, 0]);
-        assert!(Encoding::UsAscii.encode("é").is_err());
+        assert_eq!(
+            Encoding::Utf16Le.encode("a".to_string()).unwrap(),
+            [0x61, 0]
+        );
+        assert!(Encoding::UsAscii.encode("é".to_string()).is_err());
     }
 }

@@ -1,6 +1,8 @@
 //! Simple content (§5.7.2), attribute value templates (§5.6) and the
 //! document an `xsl:message` builds (§17).
 
+use std::borrow::Cow;
+
 use xsd_schema::document::BufferDocumentOptions;
 use xsd_schema::navigator::{DomNavigator, DomNodeType};
 use xsd_schema::types::value::XmlValue;
@@ -25,8 +27,19 @@ impl<'a, 't> Transformation<'a, 't> {
         frame: &Frame<'t>,
         cx: &XsltContext<'t>,
     ) -> Result<String, XsltError> {
+        self.avt_text(avt, frame, cx).map(Cow::into_owned)
+    }
+
+    /// [`avt`](Self::avt), borrowed from the stylesheet when the template has no
+    /// expression.
+    pub(super) fn avt_text<'v>(
+        &self,
+        avt: &'v Avt,
+        frame: &Frame<'t>,
+        cx: &XsltContext<'t>,
+    ) -> Result<Cow<'v, str>, XsltError> {
         if let Some(text) = avt.as_literal() {
-            return Ok(text.to_string());
+            return Ok(Cow::Borrowed(text));
         }
         let mut out = String::new();
         for part in &avt.parts {
@@ -53,7 +66,7 @@ impl<'a, 't> Transformation<'a, 't> {
                 }
             }
         }
-        Ok(out)
+        Ok(Cow::Owned(out))
     }
 
     /// Steps 1–4 of §5.7.2 over the value of an expression: the strings that

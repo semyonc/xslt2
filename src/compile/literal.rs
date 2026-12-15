@@ -34,7 +34,7 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
         let sc = self.static_contexts.get(ctx).clone();
 
         let (uri, prefix) = self.alias_of(nav.namespace_uri(), nav.prefix());
-        let name = Name::qualified(&prefix, nav.local_name(), &uri);
+        let name = Name::interned(self.names, &prefix, nav.local_name(), &uri);
 
         // §11.1.2: every in-scope namespace of the literal result element
         // becomes a namespace node of the result element, except the XSLT
@@ -152,7 +152,7 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
                 self.alias_of(&attr_uri, &attr_prefix)
             };
             attrs.push((
-                Name::qualified(&aliased_prefix, &local, &aliased_uri),
+                Name::interned(self.names, &aliased_prefix, &local, &aliased_uri),
                 self.avt(&value, ctx)?,
             ));
         }

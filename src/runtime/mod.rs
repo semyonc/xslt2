@@ -1004,7 +1004,8 @@ impl<'a, 't> Transformation<'a, 't> {
             self.validating(builder),
             crate::receiver::Annotations::of_copies(self.schema_set),
         )
-        .honouring_disabled_escaping();
+        .honouring_disabled_escaping()
+        .sending_whole_start_tags();
         // §3.6: `default-validation` "also determines the validation applied
         // to the implicit final result tree created in the absence of an
         // xsl:result-document instruction" — the principal module's, `strip`

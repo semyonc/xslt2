@@ -124,6 +124,11 @@ pub(super) struct Delivered<'t> {
 
 impl<'a, 't> Transformation<'a, 't> {
     /// Evaluates one `xsl:result-document` (§19.1).
+    ///
+    /// Not inlined: it has a whole output pipeline on its stack frame, which would
+    /// otherwise be part of the evaluator's and count once for every level that
+    /// instructions nest.
+    #[inline(never)]
     pub(super) fn result_document(
         &self,
         instruction: &Instruction,
@@ -261,7 +266,8 @@ impl<'a, 't> Transformation<'a, 't> {
             self.validating(builder),
             crate::receiver::Annotations::of_copies(self.schema_set),
         )
-        .honouring_disabled_escaping();
+        .honouring_disabled_escaping()
+        .sending_whole_start_tags();
         out.validation_boundary(boundary)?;
         out.start_document()?;
         self.eval_body(&rd.body, frame, cx, &mut out)?;
@@ -383,6 +389,10 @@ impl<'t> Receiver<'t> for InitialResult<'_, 't> {
         self.mark().start_element(name, binding, nilled)
     }
 
+    fn start_element_like(&mut self, source: &Nav<'t>) -> Result<(), XsltError> {
+        self.mark().start_element_like(source)
+    }
+
     fn namespace(&mut self, prefix: &str, uri: &str) -> Result<(), XsltError> {
         self.mark().namespace(prefix, uri)
     }
@@ -426,6 +436,10 @@ impl<'t> Receiver<'t> for InitialResult<'_, 't> {
 
     fn element_base_uri(&mut self, uri: &str) -> Result<(), XsltError> {
         self.out.element_base_uri(uri)
+    }
+
+    fn needs_element_base_uri(&self) -> bool {
+        self.out.needs_element_base_uri()
     }
 
     fn no_inherit_namespaces(&mut self) -> Result<(), XsltError> {
