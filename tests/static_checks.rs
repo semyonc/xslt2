@@ -839,6 +839,150 @@ fn a_tunnel_parameter_does_not_satisfy_a_non_tunnel_with_param() {
     ));
 }
 
+/// Compiles `main` with `files` available to `xsl:import` and runs it on the
+/// source document.
+fn run_with(files: &[(&str, &str)], main: &str) -> Result<String, XsltError> {
+    let names = NameTable::new();
+    let functions = XsltFunctions::new();
+    let mut mem = MemoryResolver::new();
+    mem.insert(SOURCE_URI, SOURCE);
+    for &(uri, text) in files {
+        mem.insert(uri, text);
+    }
+    let resolver: Arc<dyn Resolver> = Arc::new(mem);
+    let compiled = Compiler::new(&names, &functions)
+        .with_resolver(Arc::clone(&resolver))
+        .compile_str(main, MAIN)?;
+    let arena = Arena::new();
+    let outcome = compiled
+        .transformation(&arena, TransformOptions::default())
+        .with_resolver(resolver)
+        .transform_source(SOURCE_URI, SOURCE)?;
+    compiled.serialize_primary(&outcome).map(common::body)
+}
+
+#[test]
+fn a_with_param_the_called_template_lacks_is_static_unless_backwards_compatible() {
+    // > [ERR XTSE0680] In the case of xsl:call-template, it is a static error to
+    // > pass a non-tunnel parameter named x to a template that does not have a
+    // > template parameter named x, unless backwards compatible behavior is
+    // > enabled for the xsl:call-template instruction. This is not an error in
+    // > the case of xsl:apply-templates, xsl:apply-imports, and xsl:next-match;
+    // > in these cases the parameter is simply ignored.
+    let call_q = r#"<xsl:call-template name="t"><xsl:with-param name="q" select="'Q'"/></xsl:call-template>"#;
+    let t = r#"<xsl:template name="t"><xsl:param name="p" select="'p-default'"/><t p="{$p}"/></xsl:template>"#;
+    // Wherever the call stands, made or not.
+    for (what, body) in [
+        (
+            "a call that is made",
+            format!(r#"<xsl:template match="/"><out>{call_q}</out></xsl:template>"#),
+        ),
+        (
+            "a call never made",
+            format!(
+                r#"<xsl:template match="/"><out/></xsl:template><xsl:template name="never">{call_q}</xsl:template>"#
+            ),
+        ),
+        (
+            "a call in a function",
+            format!(
+                r#"<xsl:function name="f:f" xmlns:f="urn:f">{call_q}</xsl:function><xsl:template match="/"><out/></xsl:template>"#
+            ),
+        ),
+        (
+            "a call in a global variable",
+            format!(
+                r#"<xsl:variable name="g">{call_q}</xsl:variable><xsl:template match="/"><out/></xsl:template>"#
+            ),
+        ),
+        (
+            "a call in a parameter default",
+            format!(
+                r#"<xsl:template match="/"><xsl:param name="d">{call_q}</xsl:param><out/></xsl:template>"#
+            ),
+        ),
+    ] {
+        let module = sheet(&format!("{t}{body}"));
+        match compile(&module) {
+            Ok(()) => panic!("{what}: expected XTSE0680"),
+            Err(e) => assert_eq!(e.code, codes::XTSE0680, "{what}: {e}"),
+        }
+    }
+    // Backwards compatible behaviour, on the instruction or on the module: the
+    // parameter is not an error, and the called template does not see it.
+    for module in [
+        sheet(&format!(
+            r#"{t}<xsl:template match="/"><out><xsl:call-template name="t" version="1.0"><xsl:with-param name="q" select="'Q'"/></xsl:call-template></out></xsl:template>"#
+        )),
+        sheet_version(
+            "1.0",
+            &format!(r#"{t}<xsl:template match="/"><out>{call_q}</out></xsl:template>"#),
+        ),
+    ] {
+        assert_eq!(
+            run(&module).unwrap(),
+            r#"<out><t p="p-default"/></out>"#,
+            "{module}"
+        );
+    }
+    // The template called is the one of highest import precedence, and the
+    // parameters it declares are the ones that count.
+    let imported_with_q = format!(
+        r#"<xsl:stylesheet version="2.0" xmlns:xsl="{NS}"><xsl:template name="t"><xsl:param name="q"/><imported q="{{$q}}"/></xsl:template></xsl:stylesheet>"#
+    );
+    let imported_without_q = format!(
+        r#"<xsl:stylesheet version="2.0" xmlns:xsl="{NS}"><xsl:template name="t"><imported/></xsl:template></xsl:stylesheet>"#
+    );
+    let importing = |own_t: &str| {
+        sheet(&format!(
+            r#"<xsl:import href="imp.xsl"/>{own_t}<xsl:template match="/"><out>{call_q}</out></xsl:template>"#
+        ))
+    };
+    let main_with_q =
+        r#"<xsl:template name="t"><xsl:param name="q"/><main q="{$q}"/></xsl:template>"#;
+    assert_eq!(
+        run_with(
+            &[("file:///static/imp.xsl", &imported_without_q)],
+            &importing(main_with_q)
+        )
+        .unwrap(),
+        r#"<out><main q="Q"/></out>"#
+    );
+    let error = run_with(
+        &[("file:///static/imp.xsl", &imported_with_q)],
+        &importing(t),
+    )
+    .expect_err("the winner lacks q");
+    assert_eq!(error.code, codes::XTSE0680, "{error}");
+    assert_eq!(
+        run_with(
+            &[("file:///static/imp.xsl", &imported_with_q)],
+            &importing("")
+        )
+        .unwrap(),
+        r#"<out><imported q="Q"/></out>"#
+    );
+}
+
+/// §10.1: "[ERR XTSE0650] It is a static error if a stylesheet contains an
+/// xsl:call-template instruction whose name attribute does not match the name
+/// attribute of any xsl:template in the stylesheet." A call that is made
+/// fails with this code; a call to a template of the same local name in
+/// another namespace is not a call to it.
+#[test]
+fn a_call_of_a_template_the_stylesheet_lacks_is_xtse0650() {
+    for module in [
+        sheet(r#"<xsl:template match="/"><out><xsl:call-template name="absent"/></out></xsl:template>"#),
+        sheet(
+            r#"<xsl:template name="t" xmlns:a="urn:a"/><xsl:template match="/"><out><xsl:call-template name="t"/></out></xsl:template>"#,
+        )
+        .replace(r#"name="t" xmlns:a"#, r#"name="a:t" xmlns:a"#),
+    ] {
+        let error = run(&module).expect_err("no such template");
+        assert_eq!(error.code, codes::XTSE0650, "{module}\n{error}");
+    }
+}
+
 #[test]
 fn a_stylesheet_parameter_cannot_be_a_tunnel_parameter() {
     // §9.2: `tunnel` "the value yes may be specified only for template

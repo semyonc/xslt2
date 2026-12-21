@@ -1482,17 +1482,18 @@ impl<'t> Checker<'_, 't> {
 
 // ── Checks over the compiled tree ────────────────────────────────────────
 
-/// The static half of XTSE0680 (§10.1.1), over the whole compiled stylesheet.
+/// XTSE0680 (§10.1.1), over the whole compiled stylesheet. This is the only
+/// test of it: a call is made without one, so every sequence constructor that
+/// can hold a call has to be among those [`Builder::every_body`] returns.
 ///
 /// > \[ERR XTSE0680\] In the case of `xsl:call-template`, it is a static error
 /// > to pass a non-tunnel parameter named `x` to a template that does not have
 /// > a template parameter named `x`, unless backwards compatible behavior is
 /// > enabled for the `xsl:call-template` instruction.
 ///
-/// Two things make this different from the same test at call time: a tunnel
-/// `xsl:param` of the callee does **not** satisfy a non-tunnel `xsl:with-param`
-/// (§10.1.2 keeps the two sets of parameters apart), and a *static* error has to
-/// be reported whether or not the call is ever reached.
+/// A tunnel `xsl:param` of the callee does **not** satisfy a non-tunnel
+/// `xsl:with-param` (§10.1.2 keeps the two sets of parameters apart), and a
+/// *static* error has to be reported whether or not the call is ever reached.
 pub(super) fn check_call_template_params(builder: &Builder<'_, '_, '_>) -> Result<(), XsltError> {
     let mut failure = None;
     for body in builder.every_body() {
@@ -1500,7 +1501,7 @@ pub(super) fn check_call_template_params(builder: &Builder<'_, '_, '_>) -> Resul
             if failure.is_some() {
                 return;
             }
-            let InstructionKind::CallTemplate { name, params } = &instruction.kind else {
+            let InstructionKind::CallTemplate { name, params, .. } = &instruction.kind else {
                 return;
             };
             // §9.10 row 9: backwards-compatible behaviour drops the rule.

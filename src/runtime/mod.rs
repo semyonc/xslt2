@@ -1129,7 +1129,7 @@ impl<'a, 't> Transformation<'a, 't> {
                     format!("there is no template named {name} to start from"),
                 )
             })?;
-            return self.invoke_as(id, Vec::new(), cx, out, Invocation::InitialTemplate);
+            return self.invoke_as(id, &[], cx, out, Invocation::InitialTemplate);
         }
         if cx.item.is_none() {
             // A template named `xsl:initial-template` is the conventional
@@ -1137,7 +1137,7 @@ impl<'a, 't> Transformation<'a, 't> {
             // test stylesheets rely on it.
             let default_entry = QName::new(XSLT_NS, "initial-template");
             if let Some(id) = self.sheet.named_template(&default_entry) {
-                return self.invoke_as(id, Vec::new(), cx, out, Invocation::InitialTemplate);
+                return self.invoke_as(id, &[], cx, out, Invocation::InitialTemplate);
             }
             return Err(XsltError::new(
                 codes::XTDE0040,
@@ -1154,6 +1154,6 @@ impl<'a, 't> Transformation<'a, 't> {
             ));
         }
         let item = cx.item.clone().expect("checked");
-        self.apply_to_items(vec![item], cx.mode.clone(), Vec::new(), cx, out)
+        self.apply_to_items(vec![item], cx.mode.clone(), &[], cx, out)
     }
 }

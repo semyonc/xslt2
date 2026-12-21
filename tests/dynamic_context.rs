@@ -316,6 +316,129 @@ fn tunnel_parameters_travel_and_ordinary_ones_do_not() {
     );
 }
 
+/// Compiles `main` with `files` available to `xsl:import` and runs it on
+/// `source`.
+fn transform_with(files: &[(&str, &str)], main: &str, source: &str) -> Result<String, XsltError> {
+    let names = NameTable::new();
+    let functions = XsltFunctions::new();
+    let mut resolver = MemoryResolver::new();
+    for &(uri, text) in files {
+        resolver.insert(uri, text);
+    }
+    let compiled = Compiler::new(&names, &functions)
+        .with_resolver(std::sync::Arc::new(resolver))
+        .compile_str(main, "file:///dc/sheet.xsl")?;
+    let arena = Arena::new();
+    let run = compiled.transformation(&arena, TransformOptions::default());
+    let outcome = run.transform_source("urn:test:in.xml", source)?;
+    compiled.serialize_primary(&outcome).map(common::body)
+}
+
+/// §10.1.2: "On any template call using an xsl:apply-templates,
+/// xsl:call-template, xsl:apply-imports or xsl:next-match instruction, a set of
+/// tunnel parameters is passed from the calling template to the called
+/// template. This set consists of any parameters explicitly created using
+/// <xsl:with-param tunnel="yes">, overlaid on a base set of tunnel
+/// parameters", the base set being "the tunnel parameters that were passed to
+/// that template"; "When a template accesses the value of a tunnel parameter
+/// by declaring it with xsl:param tunnel="yes", this does not remove the
+/// parameter from the base set". One chain through all four calls: a value
+/// set at the top reaches the bottom through templates that do not declare
+/// it, an overriding value holds below the call that sets it and not beside
+/// it, and a call with no tunnel parameter of its own passes the set on as it
+/// is.
+#[test]
+fn tunnel_parameters_pass_through_every_kind_of_template_call() {
+    let imported = r#"<xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="i">
+            <xsl:param name="t" tunnel="yes"/>
+            <xsl:param name="u" tunnel="yes"/>
+            <xsl:param name="v" tunnel="yes"/>
+            <xsl:param name="w" tunnel="yes" select="'w-default'"/>
+            <imported t="{$t}" u="{$u}" v="{$v}" w="{$w}"/>
+          </xsl:template>
+        </xsl:stylesheet>"#;
+    let main = sheet(
+        r#"<xsl:import href="imp.xsl"/>
+           <xsl:template match="/">
+             <out><xsl:apply-templates select="doc">
+               <xsl:with-param name="t" select="'t-root'" tunnel="yes"/>
+               <xsl:with-param name="u" select="'u-root'" tunnel="yes"/>
+             </xsl:apply-templates></out>
+           </xsl:template>
+           <xsl:template match="doc">
+             <doc>
+               <xsl:call-template name="named"/>
+               <xsl:call-template name="named">
+                 <xsl:with-param name="t" select="'t-call'" tunnel="yes"/>
+               </xsl:call-template>
+               <xsl:call-template name="named"/>
+             </doc>
+           </xsl:template>
+           <xsl:template name="named">
+             <xsl:param name="t" tunnel="yes"/>
+             <named t="{$t}"><xsl:apply-templates select="i[1]"/></named>
+           </xsl:template>
+           <xsl:template match="i" priority="2">
+             <xsl:param name="u" tunnel="yes"/>
+             <high u="{$u}"><xsl:next-match>
+               <xsl:with-param name="v" select="'v-next'" tunnel="yes"/>
+             </xsl:next-match></high>
+           </xsl:template>
+           <xsl:template match="i" priority="1">
+             <xsl:param name="t" tunnel="yes"/>
+             <xsl:param name="v" tunnel="yes"/>
+             <low t="{$t}" v="{$v}"><xsl:apply-imports/></low>
+           </xsl:template>"#,
+    );
+    let level = |t: &str| {
+        format!(
+            r#"<named t="{t}"><high u="u-root"><low t="{t}" v="v-next"><imported t="{t}" u="u-root" v="v-next" w="w-default"/></low></high></named>"#
+        )
+    };
+    assert_eq!(
+        transform_with(&[("file:///dc/imp.xsl", imported)], &main, THREE).unwrap(),
+        format!(
+            "<out><doc>{}{}{}</doc></out>",
+            level("t-root"),
+            level("t-call"),
+            level("t-root")
+        )
+    );
+}
+
+/// §6.1: each item `xsl:apply-templates` selects is processed with its own
+/// focus — "the context item is the node being processed, the context
+/// position is the position of this node within the sorted sequence, and the
+/// context size is the size of that sequence" — and its own current template
+/// rule (§6.7), whether a declared rule or the built-in rule (§6.6) handles
+/// it; the mode and the parameters are the same for every item. Items handled
+/// by declared rules and by built-in rules alternate here, and each declared
+/// rule's `xsl:next-match` starts from that item's rule.
+#[test]
+fn each_item_apply_templates_selects_has_its_own_focus_and_rule() {
+    let s = sheet(
+        r##"<xsl:template match="/">
+             <out><xsl:apply-templates select="doc/node()" mode="m">
+               <xsl:with-param name="p" select="'P'"/>
+             </xsl:apply-templates></out>
+           </xsl:template>
+           <xsl:template match="a" mode="m" priority="2">
+             <xsl:param name="p"/>
+             <a pos="{position()}" last="{last()}" cur="{current()}" p="{$p}"><xsl:next-match/></a>
+           </xsl:template>
+           <xsl:template match="a" mode="m" priority="1"><low v="{.}"/></xsl:template>
+           <xsl:template match="b" mode="m">
+             <xsl:param name="p"/>
+             <b pos="{position()}" p="{$p}"><xsl:apply-templates mode="#current"/></b>
+           </xsl:template>"##,
+    );
+    assert_eq!(
+        transform(&s, "<doc><a>1</a>t<b>2</b><a>3</a><!--c--></doc>").unwrap(),
+        r#"<out><a pos="1" last="5" cur="1" p="P"><low v="1"/></a>t<b pos="3" p="P">2</b><a pos="4" last="5" cur="3" p="P"><low v="3"/></a></out>"#
+    );
+}
+
 /// `current()` is the focus of the innermost *instruction*, which is what
 /// makes it differ from `.` inside a predicate (§16.6.2).
 #[test]

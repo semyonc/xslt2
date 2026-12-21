@@ -121,6 +121,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parameter and result about 5,200 fewer and five fewer, and with
   `as="element(item)*"` about 5,000 fewer and five fewer. The transform phase
   of a workload of stylesheet functions takes about 20 % fewer instructions.
+- Calling a template costs less. A template runs in its caller's dynamic
+  context unless the call adds a tunnel parameter; the items an
+  `xsl:apply-templates` or `xsl:for-each` selects share one context, whose
+  focus each item replaces; the parameters of a call are passed on by
+  reference, not copied for each item; and `xsl:call-template` finds its
+  template, and has its parameters checked, when the stylesheet is compiled.
+  An `xsl:call-template` costs about 650 fewer instructions, with one
+  parameter about 1,200 fewer and one allocation fewer; an
+  `xsl:apply-templates` costs about 450 fewer for each node, in a named mode
+  about 1,300 fewer and two allocations fewer. The transform phase of an
+  identity transformation takes about 7.6 % fewer instructions.
 
 ### Fixed
 

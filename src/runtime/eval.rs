@@ -313,15 +313,14 @@ impl<'a, 't> Transformation<'a, 't> {
                 // to be processed in sorted order"; the focus of the body is
                 // then the position in the *sorted* sequence.
                 let items = self.sort_sequence(items, sort, frame, cx)?;
-                let size = items.len();
+                // §5.4: the focus is replaced and the frame is the same, but
+                // "when an xsl:for-each … instruction is evaluated … the
+                // current template rule becomes null for the evaluation of
+                // that instruction", so an xsl:next-match inside one is
+                // XTDE0560.
+                let mut inner = cx.for_selection(cx.mode.clone(), None, items.len());
                 for (index, item) in items.into_iter().enumerate() {
-                    // §5.4: the focus is replaced and the frame is the same,
-                    // but "when an xsl:for-each … instruction is evaluated …
-                    // the current template rule becomes null for the
-                    // evaluation of that instruction", so an xsl:next-match
-                    // inside one is XTDE0560.
-                    let mut inner = cx.with_focus(item, index + 1, size);
-                    inner.current_rule = None;
+                    inner.set_focus(item, index + 1);
                     self.eval_body(body, frame, &inner, out)?;
                 }
                 Ok(())
@@ -381,46 +380,22 @@ impl<'a, 't> Transformation<'a, 't> {
                     ModeRef::Named(name) => ModeKey::Named(name.clone()),
                 };
                 let params = self.eval_with_params(params, frame, cx)?;
-                self.apply_to_items(items, mode, params, cx, out)
+                self.apply_to_items(items, mode, &params, cx, out)
             }
 
-            InstructionKind::CallTemplate { name, params } => {
-                let id = self.sheet.named_template(name).ok_or_else(|| {
+            InstructionKind::CallTemplate { name, params, site } => {
+                // The template was resolved when the stylesheet was compiled,
+                // and so was §10.1.1's XTSE0680 — a non-tunnel parameter the
+                // template does not declare — for every call in the stylesheet
+                // (`compile::checks::check_call_template_params`).
+                let id = self.sheet.call_target(*site).ok_or_else(|| {
                     XsltError::new(
                         codes::XTSE0650,
                         format!("there is no template named {name}"),
                     )
                 })?;
-                // §10.1.1 / §9.10 row 9: a parameter the callee does not
-                // declare is a static error, unless backwards-compatible
-                // behaviour is enabled for the xsl:call-template instruction.
-                // The compiler makes the same test over the whole stylesheet
-                // (`compile::checks::check_call_template_params`), so this is a
-                // belt-and-braces check on the path an embedder could otherwise
-                // reach with a hand-built call; a **tunnel** `xsl:param` of the
-                // callee does not satisfy a non-tunnel `xsl:with-param` (§10.1.2
-                // keeps the two sets of parameters apart).
-                if !self.sheet.is_backwards(instruction.ctx) {
-                    let rule = self.sheet.template(id);
-                    for param in params {
-                        if !param.tunnel
-                            && !rule
-                                .params
-                                .iter()
-                                .any(|p| !p.tunnel && p.name == param.name)
-                        {
-                            return Err(XsltError::new(
-                                codes::XTSE0680,
-                                format!(
-                                    "the template {name} has no parameter named {}",
-                                    param.name
-                                ),
-                            ));
-                        }
-                    }
-                }
                 let params = self.eval_with_params(params, frame, cx)?;
-                self.call_template(id, params, cx, out)
+                self.call_template(id, &params, cx, out)
             }
 
             InstructionKind::LiteralElement {
@@ -639,12 +614,12 @@ impl<'a, 't> Transformation<'a, 't> {
 
             InstructionKind::ApplyImports { params } => {
                 let params = self.eval_with_params(params, frame, cx)?;
-                self.override_rule(true, params, cx, out)
+                self.override_rule(true, &params, cx, out)
             }
 
             InstructionKind::NextMatch { params } => {
                 let params = self.eval_with_params(params, frame, cx)?;
-                self.override_rule(false, params, cx, out)
+                self.override_rule(false, &params, cx, out)
             }
 
             // §18.2.3: no extension instruction is available here, so

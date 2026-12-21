@@ -63,6 +63,11 @@ pub struct PatternId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TemplateId(pub u32);
 
+/// One `xsl:call-template` instruction's index into
+/// [`CompiledStylesheet::call_targets`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallSite(pub u32);
+
 /// One *template rule* in the sense §6.4 gives the term: an `xsl:template`
 /// declaration together with **one** alternative of its match pattern.
 ///
@@ -548,6 +553,9 @@ pub enum InstructionKind {
     CallTemplate {
         name: QName,
         params: Vec<WithParam>,
+        /// Where the template this call names is recorded, once every
+        /// declaration is compiled.
+        site: CallSite,
     },
     ForEach {
         select: ExprId,
@@ -1185,6 +1193,11 @@ pub struct CompiledStylesheet<'a> {
     pub(crate) patterns: Vec<Pattern>,
     pub(crate) templates: Vec<TemplateRule>,
     pub(crate) named: HashMap<QName, TemplateId>,
+    /// The template each `xsl:call-template` calls, by [`CallSite`]: the one
+    /// of highest import precedence with the name the call gives, `None` when
+    /// the stylesheet has none of that name (XTSE0650, reported if the call is
+    /// made).
+    pub(crate) call_targets: Vec<Option<TemplateId>>,
     pub(crate) globals: Vec<GlobalVar>,
     pub(crate) modes: ModeTable,
     pub(crate) attribute_sets: HashMap<QName, AttributeSet>,
@@ -1360,6 +1373,11 @@ impl<'a> CompiledStylesheet<'a> {
     #[cfg(test)]
     pub(crate) fn templates(&self) -> &[TemplateRule] {
         &self.templates
+    }
+
+    /// The template an `xsl:call-template` calls (see `call_targets`).
+    pub(crate) fn call_target(&self, site: CallSite) -> Option<TemplateId> {
+        self.call_targets[site.0 as usize]
     }
 
     pub(crate) fn named_template(&self, name: &QName) -> Option<TemplateId> {

@@ -15,6 +15,10 @@ use crate::model::*;
 use crate::names::QName;
 use crate::receiver::{Nav, Receiver};
 
+/// The parameters a template call supplies (§10.1): name, value, and whether
+/// it is a tunnel parameter. The names are the stylesheet's own.
+pub(super) type Supplied<'p, 't> = (&'p QName, XPathValue<Nav<'t>>, bool);
+
 impl<'a, 't> Transformation<'a, 't> {
     // ── Template dispatch (§6) ───────────────────────────────────────────
 
@@ -22,7 +26,7 @@ impl<'a, 't> Transformation<'a, 't> {
         &self,
         items: Vec<XmlItem<Nav<'t>>>,
         mode: ModeKey,
-        params: Vec<(QName, XPathValue<Nav<'t>>, bool)>,
+        params: &[Supplied<'_, 't>],
         cx: &XsltContext<'t>,
         out: &mut dyn Receiver<'t>,
     ) -> Result<(), XsltError> {
@@ -38,16 +42,18 @@ impl<'a, 't> Transformation<'a, 't> {
                 ),
             ));
         }
-        let size = items.len();
+        // §5.4.4: each item is processed with its own focus and its own
+        // current template rule — the rule chosen for it, or the caller's when
+        // the built-in rule handles it — in one context that each item updates.
+        let mut inner = cx.for_selection(mode, cx.current_rule, items.len());
         for (index, item) in items.into_iter().enumerate() {
-            let mut inner = cx.with_focus(item.clone(), index + 1, size);
-            inner.mode = mode.clone();
-            match self.select_rule(&item, &mode)? {
-                Some(id) => {
-                    inner.current_rule = Some(id);
-                    self.invoke(id.template, params.clone(), &inner, out)?;
-                }
-                None => self.builtin_rule(&item, &mode, &params, &inner, out)?,
+            let rule = self.select_rule(&item, &inner.mode)?;
+            inner.set_focus(item, index + 1);
+            inner.current_rule = rule.or(cx.current_rule);
+            match (rule, &inner.current) {
+                (Some(id), _) => self.invoke(id.template, params, &inner, out)?,
+                (None, Some(item)) => self.builtin_rule(item, &inner.mode, params, &inner, out)?,
+                (None, None) => unreachable!("set_focus sets the current item"),
             }
         }
         Ok(())
@@ -66,7 +72,7 @@ impl<'a, 't> Transformation<'a, 't> {
         &self,
         item: &XmlItem<Nav<'t>>,
         mode: &ModeKey,
-        params: &[(QName, XPathValue<Nav<'t>>, bool)],
+        params: &[Supplied<'_, 't>],
         cx: &XsltContext<'t>,
         out: &mut dyn Receiver<'t>,
     ) -> Result<(), XsltError> {
@@ -79,7 +85,7 @@ impl<'a, 't> Transformation<'a, 't> {
                     // document only the stack guard stops it.
                     self.check_stack()?;
                     let children = children_of(nav);
-                    self.apply_to_items(children, mode.clone(), params.to_vec(), cx, out)
+                    self.apply_to_items(children, mode.clone(), params, cx, out)
                 }
                 DomNodeType::Attribute
                 | DomNodeType::Text
@@ -223,7 +229,7 @@ impl<'a, 't> Transformation<'a, 't> {
     pub(super) fn override_rule(
         &self,
         only_imports: bool,
-        params: Vec<(QName, XPathValue<Nav<'t>>, bool)>,
+        params: &[Supplied<'_, 't>],
         cx: &XsltContext<'t>,
         out: &mut dyn Receiver<'t>,
     ) -> Result<(), XsltError> {
@@ -277,13 +283,13 @@ impl<'a, 't> Transformation<'a, 't> {
         }
         // §6.7: "If there is no matching template rule, the built-in template
         // rule for the relevant node kind is used."
-        self.builtin_rule(&XmlItem::Node(nav), &cx.mode, &params, cx, out)
+        self.builtin_rule(&XmlItem::Node(nav), &cx.mode, params, cx, out)
     }
 
     fn invoke(
         &self,
         id: TemplateId,
-        params: Vec<(QName, XPathValue<Nav<'t>>, bool)>,
+        params: &[Supplied<'_, 't>],
         cx: &XsltContext<'t>,
         out: &mut dyn Receiver<'t>,
     ) -> Result<(), XsltError> {
@@ -293,7 +299,7 @@ impl<'a, 't> Transformation<'a, 't> {
     pub(super) fn invoke_as(
         &self,
         id: TemplateId,
-        params: Vec<(QName, XPathValue<Nav<'t>>, bool)>,
+        params: &[Supplied<'_, 't>],
         cx: &XsltContext<'t>,
         out: &mut dyn Receiver<'t>,
         how: Invocation,
@@ -377,26 +383,34 @@ impl<'a, 't> Transformation<'a, 't> {
     fn invoke_body(
         &self,
         id: TemplateId,
-        params: Vec<(QName, XPathValue<Nav<'t>>, bool)>,
+        params: &[Supplied<'_, 't>],
         cx: &XsltContext<'t>,
         out: &mut dyn Receiver<'t>,
         how: Invocation,
     ) -> Result<(), XsltError> {
         let rule = self.sheet.template(id);
         let mut frame = Frame::with_slots(rule.frame_size);
-        let mut inner = cx.clone();
-        // Tunnel parameters travel through every call (§10.1.2).
-        let tunnelled: Vec<_> = params.iter().filter(|(_, _, t)| *t).collect();
-        if !tunnelled.is_empty() {
+        // Tunnel parameters travel through every call (§10.1.2): "any
+        // parameters explicitly created using <xsl:with-param tunnel="yes">,
+        // overlaid on a base set". The template runs in the caller's context
+        // itself unless the call adds one.
+        let tunnelled;
+        let inner = if params.iter().any(|(_, _, tunnel)| *tunnel) {
             let mut map = cx.tunnel.as_deref().cloned().unwrap_or_default();
-            for (name, value, _) in tunnelled {
-                map.insert(name.clone(), value.clone());
+            for (name, value, _) in params.iter().filter(|(_, _, tunnel)| *tunnel) {
+                map.insert((*name).clone(), value.clone());
             }
-            inner.tunnel = Some(Rc::new(map));
-        }
-        self.bind_params(&rule.params, &params, &mut frame, &inner, how)?;
+            tunnelled = XsltContext {
+                tunnel: Some(Rc::new(map)),
+                ..cx.clone()
+            };
+            &tunnelled
+        } else {
+            cx
+        };
+        self.bind_params(&rule.params, params, &mut frame, inner, how)?;
         if rule.as_type.is_some() {
-            let value = self.sequence_value(&rule.body, &mut frame, &inner)?;
+            let value = self.sequence_value(&rule.body, &mut frame, inner)?;
             let value = self.convert(value, rule.as_type.as_ref(), codes::XTTE0505)?;
             // A zero-length text node of the result is an item too: in
             // content it vanishes (§5.7.1), but it still makes the initial
@@ -406,13 +420,13 @@ impl<'a, 't> Transformation<'a, 't> {
             }
             return Ok(());
         }
-        self.eval_body(&rule.body, &mut frame, &inner, out)
+        self.eval_body(&rule.body, &mut frame, inner, out)
     }
 
     pub(super) fn call_template(
         &self,
         id: TemplateId,
-        params: Vec<(QName, XPathValue<Nav<'t>>, bool)>,
+        params: &[Supplied<'_, 't>],
         cx: &XsltContext<'t>,
         out: &mut dyn Receiver<'t>,
     ) -> Result<(), XsltError> {
@@ -423,7 +437,7 @@ impl<'a, 't> Transformation<'a, 't> {
     fn bind_params(
         &self,
         declared: &[ParamDecl],
-        supplied: &[(QName, XPathValue<Nav<'t>>, bool)],
+        supplied: &[Supplied<'_, 't>],
         frame: &mut Frame<'t>,
         cx: &XsltContext<'t>,
         how: Invocation,
@@ -437,7 +451,7 @@ impl<'a, 't> Transformation<'a, 't> {
             } else {
                 supplied
                     .iter()
-                    .find(|(name, _, tunnel)| !*tunnel && *name == param.name)
+                    .find(|(name, _, tunnel)| !*tunnel && **name == param.name)
                     .map(|(_, value, _)| value.clone())
             };
             let value = match value {
@@ -470,12 +484,12 @@ impl<'a, 't> Transformation<'a, 't> {
         Ok(())
     }
 
-    pub(super) fn eval_with_params(
+    pub(super) fn eval_with_params<'p>(
         &self,
-        params: &[WithParam],
+        params: &'p [WithParam],
         frame: &mut Frame<'t>,
         cx: &XsltContext<'t>,
-    ) -> Result<Vec<(QName, XPathValue<Nav<'t>>, bool)>, XsltError> {
+    ) -> Result<Vec<Supplied<'p, 't>>, XsltError> {
         let mut out = Vec::with_capacity(params.len());
         for param in params {
             let value = self.var_value(
@@ -485,7 +499,7 @@ impl<'a, 't> Transformation<'a, 't> {
                 cx,
                 codes::XTTE0590,
             )?;
-            out.push((param.name.clone(), value, param.tunnel));
+            out.push((&param.name, value, param.tunnel));
         }
         Ok(out)
     }

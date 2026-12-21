@@ -261,6 +261,10 @@ struct Builder<'a, 'm, 't> {
     patterns: Vec<Pattern>,
     templates: Vec<TemplateRule>,
     named: HashMap<QName, (TemplateId, u32)>,
+    /// The name each `xsl:call-template` gives, by `CallSite`; resolved
+    /// against `named` into `CompiledStylesheet::call_targets` once every
+    /// declaration is compiled (a call may precede the template it calls).
+    call_sites: Vec<QName>,
     globals: Vec<GlobalVar>,
     attribute_sets: HashMap<QName, AttributeSet>,
     /// The keys (§16.3.1) and their names.
@@ -355,6 +359,7 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
             patterns: Vec::new(),
             templates: Vec::new(),
             named: HashMap::new(),
+            call_sites: Vec::new(),
             globals: Vec::new(),
             attribute_sets: HashMap::new(),
             keys: Vec::new(),
@@ -448,6 +453,11 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
                 .named
                 .iter()
                 .map(|(k, (id, _))| (k.clone(), *id))
+                .collect(),
+            call_targets: self
+                .call_sites
+                .iter()
+                .map(|name| self.named.get(name).map(|&(id, _)| id))
                 .collect(),
             globals: std::mem::take(&mut self.globals),
             modes,
