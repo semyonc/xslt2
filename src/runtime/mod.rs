@@ -631,6 +631,9 @@ pub struct Transformation<'a, 't> {
     /// The regular expressions of `xsl:analyze-string` instructions whose
     /// `regex` or `flags` is computed, by effective value (`runtime/analyze.rs`).
     regexes: RefCell<analyze::RegexCache>,
+    /// The pictures `format-number` analysed, by decimal format and picture
+    /// text (`runtime/format.rs`).
+    pictures: RefCell<format::PictureCache>,
     /// The compiled regular expressions of `fn:matches`, `fn:replace` and
     /// `fn:tokenize`, lent to every evaluation of the run (`eval_expr`). The
     /// engine's own cache lasts one evaluation, and an instruction is evaluated
@@ -759,6 +762,7 @@ impl<'a> CompiledStylesheet<'a> {
             keys: RefCell::new(keys::KeyIndexes::default()),
             scope_serials: std::cell::Cell::new(0),
             regexes: RefCell::new(analyze::RegexCache::default()),
+            pictures: RefCell::new(format::PictureCache::default()),
             xpath_regexes: xsd_schema::xpath::RegexCache::new(),
             xpath_sessions: RefCell::new(Vec::new()),
             id_key_selections: RefCell::new(HashMap::new()),

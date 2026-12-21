@@ -730,7 +730,7 @@ fn single_string<N: DomNavigator>(value: Option<&XPathValue<N>>) -> Option<Strin
 /// `xs:string`, §B.1).
 /// The text of a value that [`converts_to_string`], borrowed; `None` when the
 /// value does not hold its text as one string.
-fn string_text(value: &XmlValue) -> Option<Cow<'_, str>> {
+pub(super) fn string_text(value: &XmlValue) -> Option<Cow<'_, str>> {
     match &value.value {
         XmlValueKind::Union(inner) => string_text(inner),
         XmlValueKind::UntypedAtomic(text)

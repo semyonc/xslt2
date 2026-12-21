@@ -132,6 +132,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `xsl:apply-templates` costs about 450 fewer for each node, in a named mode
   about 1,300 fewer and two allocations fewer. The transform phase of an
   identity transformation takes about 7.6 % fewer instructions.
+- `format-number` analyses a picture once in a run for each decimal format
+  it is used with, not at each call, and reads a literal picture and a value of
+  one item where they are. A call with a literal picture costs about 5,500
+  fewer instructions and eight fewer allocations.
 
 ### Fixed
 

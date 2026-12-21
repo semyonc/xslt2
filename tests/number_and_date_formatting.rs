@@ -645,6 +645,105 @@ fn the_value_argument_conversion() {
     assert_eq!(run(&text).unwrap(), "<out>1,234.78</out>");
 }
 
+/// §16.4: "The `$picture` argument … is interpreted according to the decimal
+/// format": the same picture text means one thing under one decimal format and
+/// another under the next, in the same run and in any order. Under `m`, `%` is
+/// the per-mille-sign and `!` the percent-sign; under `p`, `%` is a passive
+/// character. "A sub-picture must not contain more than one percent-sign or
+/// per-mille-sign" (XTDE1310), so `0%%` is a picture under `p` and not under
+/// the unnamed format, whichever is used first.
+#[test]
+fn one_picture_text_under_two_decimal_formats() {
+    let formats = r#"<xsl:decimal-format name="m" per-mille="%" percent="!"/><xsl:decimal-format name="p" percent="!"/>"#;
+    assert_eq!(
+        value_with(
+            formats,
+            "string-join(for $i in 1 to 3 return (format-number(0.25, '0%'), format-number(0.25, '0%', 'm')), ' ')"
+        ),
+        "25% 250% 25% 250% 25% 250%"
+    );
+    assert_eq!(
+        value_with(formats, "format-number(0.25, '0%%', 'p')"),
+        "0%%"
+    );
+    assert_eq!(
+        error_with(
+            formats,
+            "concat(format-number(0.25, '0%%', 'p'), format-number(0.25, '0%%'))"
+        ),
+        Failure::Dynamic("XTDE1310".into())
+    );
+}
+
+/// "\[ERR XTDE1310\] … It is a non-recoverable dynamic error if the picture
+/// string does not satisfy these rules": every evaluation of a call with that
+/// picture fails, the first and the next — in two runs of one compiled
+/// stylesheet, with the same code and message — and a valid picture used
+/// before it in the run does not change that.
+#[test]
+fn an_invalid_picture_fails_every_time_it_is_used() {
+    let names = NameTable::new();
+    let functions = XsltFunctions::new();
+    let compiled = Compiler::new(&names, &functions)
+        .compile_str(
+            &sheet(
+                r#"<xsl:template match="/"><out><xsl:for-each select="1 to 3"><xsl:value-of select="format-number(., '0.0')"/><xsl:value-of select="format-number(., if (. = 3) then '0.0.0' else '0')"/></xsl:for-each></out></xsl:template>"#,
+            ),
+            "file:///formatting/main.xsl",
+        )
+        .expect("compiles: the picture is computed");
+    let mut errors = Vec::new();
+    for _ in 0..2 {
+        let arena = xslt2::Arena::new();
+        let error = compiled
+            .transformation(&arena, TransformOptions::default())
+            .transform_source("file:///formatting/in.xml", "<doc/>")
+            .expect_err("the third item's picture has two decimal-separator-signs");
+        errors.push((error.code, error.message));
+    }
+    assert_eq!(errors[0].0, "XTDE1310", "{}", errors[0].1);
+    assert_eq!(errors[0], errors[1]);
+}
+
+/// "If the picture-string contains two sub-pictures, the first is used for
+/// positive values and the second for negative values"; with one, the
+/// negative sub-picture is the positive one with "the minus-sign character"
+/// before its prefix. Positive and negative values alternate through one
+/// picture in one run.
+#[test]
+fn positive_and_negative_values_through_one_picture() {
+    assert_eq!(
+        value("string-join(for $v in (5, -5, 1234.5, -0.5, 7) return format-number($v, '#,##0.00;(#,##0.00)'), ' ')"),
+        "5.00 (5.00) 1,234.50 (0.50) 7.00"
+    );
+    assert_eq!(
+        value("string-join(for $v in (5, -5, 1234.5, -0.5, 7) return format-number($v, '[#,##0.00]'), ' ')"),
+        "[5.00] -[5.00] [1,234.50] -[0.50] [7.00]"
+    );
+}
+
+/// "The `$value` argument may be of any numeric data type (`xs:double`,
+/// `xs:float`, `xs:decimal`, or their subtypes including `xs:integer`)"; an
+/// untyped value is cast to `xs:double` (XPath 2.0 §3.1.5), an untyped node
+/// is atomized first, and the empty sequence is NaN. Every kind through one
+/// picture in one run.
+#[test]
+fn every_kind_of_value_through_one_picture() {
+    let text = sheet(
+        r#"<xsl:template match="/"><out><xsl:value-of select="string-join((
+             for $v in (1234.5e0, xs:float(1234.5), 1234.5, 1234, xs:short(-1234),
+                        xs:untypedAtomic('1234.5'), 1 div 0e0, -1 div 0e0, 0 div 0e0)
+             return format-number($v, '#,##0.00'),
+             format-number(doc/n, '#,##0.00'),
+             format-number((), '#,##0.00'),
+             format-number(doc/n, '#,##0.00')), ' ')"/></out></xsl:template>"#,
+    );
+    assert_eq!(
+        run(&text).unwrap(),
+        "<out>1,234.50 1,234.50 1,234.50 1,234.00 -1,234.00 1,234.50 Infinity -Infinity NaN 1,234.50 NaN 1,234.50</out>"
+    );
+}
+
 /// §3.8 backwards-compatible behaviour: XPath 1.0 compatibility mode converts
 /// the first argument with `fn:number`, so a string that is not a number is NaN
 /// (format-number-014, -035) and the empty sequence too (math-3317).
