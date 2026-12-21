@@ -583,6 +583,7 @@ fn keys_under_a_uca_collation() {
                    <a><xsl:value-of select="key('explicit', 'APPLE')" separator=","/></a>
                    <b><xsl:value-of select="key('default', 'apfel')" separator=","/></b>
                    <c><xsl:value-of select="count(key('explicit', 'Pear'))"/></c>
+                   <d><xsl:value-of select="key('explicit', /r/w[4])" separator=","/></d>
                  </out>
                </xsl:template>"#
         )),
@@ -591,7 +592,7 @@ fn keys_under_a_uca_collation() {
     .unwrap();
     assert_eq!(
         result,
-        "<out><a>apple,Apple,APPLE</a><b>Äpfel</b><c>1</c></out>"
+        "<out><a>apple,Apple,APPLE</a><b>Äpfel</b><c>1</c><d>apple,Apple,APPLE</d></out>"
     );
     let result = run(
         &sheet(&format!(

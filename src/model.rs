@@ -1335,9 +1335,12 @@ impl<'a> CompiledStylesheet<'a> {
         }
     }
 
-    /// The key whose declarations carry the expanded name `name`.
-    pub(crate) fn key_named(&self, name: &QName) -> Option<KeyId> {
-        self.key_index.get(name).copied()
+    /// The key whose declarations carry the expanded name `{uri}local`, found
+    /// without building a `QName`.
+    pub(crate) fn key_named(&self, uri: &str, local: &str) -> Option<KeyId> {
+        self.key_index
+            .get(&(uri, local) as &dyn crate::names::NameParts)
+            .copied()
     }
 
     pub(crate) fn space_rules(&self) -> &[SpaceRule] {

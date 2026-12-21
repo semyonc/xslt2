@@ -98,6 +98,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<xsl:value-of select="@sku"/>` about 5,700 and one instead of 8,700 and
   seven. The transform phase of a workload of template rules and attribute
   value templates takes about 20 % fewer instructions.
+- `key()` looks a value up without copying it. The key is found by the parts
+  of its expanded name, borrowed from the argument, with no `QName` built; a
+  string is looked up by the bytes of its text; a node with no type annotation
+  is not atomized first; and when one string is sought under the Unicode
+  codepoint collation, the nodes of its entry are returned as they are, already
+  in document order, with no sort. `key('prod', @sku)` costs about 4,700 fewer
+  instructions and nine fewer allocations per call. `generate-id()` writes its
+  identifier into one string: about 1,000 fewer instructions per call. The
+  transform phase of a workload of `key()` lookups takes about 27 % fewer
+  instructions, and one that groups with `generate-id()` and `key()` (the
+  Muenchian method) about 42 % fewer.
 
 ### Fixed
 

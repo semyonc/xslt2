@@ -155,7 +155,7 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
             if let Some(name) = refs
                 .use_character_maps
                 .iter()
-                .find(|n| !self.expanded_character_maps.contains_key(n))
+                .find(|n| !self.expanded_character_maps.contains_key(*n))
             {
                 return Err(XsltError::new(
                     codes::XTSE1590,

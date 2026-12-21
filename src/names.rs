@@ -46,6 +46,56 @@ impl QName {
     }
 }
 
+/// The two parts of an expanded name, borrowed: what a map keyed by [`QName`] is searched with
+/// (`map.get(&(uri, local) as &dyn NameParts)`) without building a `QName`.
+///
+/// `Hash` and `Eq` of `dyn NameParts` are those of `QName`, as `Borrow` requires: `QName`'s
+/// derived `Hash` hashes `uri`, then `local` (a `String` hashes as its `str`), and two names are
+/// equal when both parts are.
+pub(crate) trait NameParts {
+    fn uri(&self) -> &str;
+    fn local(&self) -> &str;
+}
+
+impl NameParts for QName {
+    fn uri(&self) -> &str {
+        &self.uri
+    }
+    fn local(&self) -> &str {
+        &self.local
+    }
+}
+
+impl NameParts for (&str, &str) {
+    fn uri(&self) -> &str {
+        self.0
+    }
+    fn local(&self) -> &str {
+        self.1
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn NameParts + 'a> for QName {
+    fn borrow(&self) -> &(dyn NameParts + 'a) {
+        self
+    }
+}
+
+impl std::hash::Hash for dyn NameParts + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.uri().hash(state);
+        self.local().hash(state);
+    }
+}
+
+impl PartialEq for dyn NameParts + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.uri() == other.uri() && self.local() == other.local()
+    }
+}
+
+impl Eq for dyn NameParts + '_ {}
+
 impl fmt::Display for QName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.uri.is_empty() {

@@ -314,7 +314,7 @@ impl Joining {
 /// node; XPath 2.0 §I.2) as `xs:string`. A node of a validated tree that has
 /// an annotation, `xs:untypedAtomic` and `xs:untyped` included, is atomized by
 /// the engine.
-fn is_untyped(nav: &Nav<'_>) -> bool {
+pub(super) fn is_untyped(nav: &Nav<'_>) -> bool {
     nav.schema_binding().is_none() && !nav.is_nilled()
 }
 

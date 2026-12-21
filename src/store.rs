@@ -396,16 +396,20 @@ impl<'t> DocumentStore<'t> {
     /// process-wide serial, marked `u`; such an id is unique but **not**
     /// reproducible.
     pub(crate) fn generate_id(&self, nav: &BufferDocNavigator<'t>) -> String {
-        let doc = match self.ordinal_of(nav) {
-            Some(ordinal) => format!("d{ordinal}"),
-            None => format!("u{}", nav.document().serial()),
-        };
+        use std::fmt::Write as _;
         let node = nav.current_ref();
-        match nav.node_type() {
-            // `local_name()` of a namespace node is its prefix.
-            DomNodeType::Namespace => format!("{doc}n{node}ns{}", nav.local_name()),
-            _ => format!("{doc}n{node}"),
+        // One string, written once; writing to a `String` cannot fail.
+        let mut id = String::with_capacity(16);
+        let _ = match self.ordinal_of(nav) {
+            Some(ordinal) => write!(id, "d{ordinal}n{node}"),
+            None => write!(id, "u{}n{node}", nav.document().serial()),
+        };
+        // `local_name()` of a namespace node is its prefix.
+        if nav.node_type() == DomNodeType::Namespace {
+            id.push_str("ns");
+            id.push_str(nav.local_name());
         }
+        id
     }
 }
 

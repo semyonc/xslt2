@@ -49,7 +49,7 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
                 // expanded-QName."
                 let (uri, local) =
                     expand_name_argument(&self.name_scope(), XsltFn::FormatNumber, &name)?;
-                let qname = QName::new(uri.as_str(), local);
+                let qname = QName::new(uri, local);
                 Some(self.run.sheet.decimal_format(Some(&qname)).ok_or_else(|| {
                     XsltError::new(
                         codes::XTDE1280,
@@ -195,7 +195,7 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
             // (format-date-037).
             Some(text) => {
                 match expand_available_name(&self.name_scope(), text, Unprefixed::NoNamespace) {
-                    Ok((uri, local)) if uri.is_empty() => Some(local),
+                    Ok(("", local)) => Some(local),
                     Ok(_) => {
                         return Ok(Settings {
                             calendar: Calendar::Ad,

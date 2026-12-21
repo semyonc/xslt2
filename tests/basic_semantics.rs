@@ -691,6 +691,31 @@ fn generate_id_with_no_argument_uses_the_xpath_context_item() {
     assert_eq!(out, "<out>1</out>");
 }
 
+/// §16.6.4: "The function returns a string that uniquely identifies a given node. … the
+/// generate-id function will return the same identifier each time it is invoked for the same node
+/// in the same transformation, and different identifiers for different nodes" — for an element, an
+/// attribute, a namespace node, a text node and a node of a second document; and the identifiers
+/// of one transformation are the same in a second run of it.
+#[test]
+fn generate_id_identifies_each_node_and_is_the_same_in_every_run() {
+    let body = r#"<xsl:template match="/"><xsl:variable name="d2" select="doc('file:///basic/two.xml')"/><xsl:variable name="ids" select="generate-id(/), generate-id(root), generate-id(root/@a), generate-id(root/@b), generate-id(root/namespace::p), generate-id(root/namespace::xml), generate-id(root/item[1]), generate-id(root/item[1]/text()), generate-id($d2), generate-id($d2/root), generate-id($d2/root/@a)"/><out><xsl:value-of select="count($ids), count(distinct-values($ids)), generate-id(root) = generate-id(/root), generate-id(root/@a) = generate-id(root/@*[1]), generate-id(()) = ''"/>|<xsl:value-of select="$ids" separator=","/></out></xsl:template>"#;
+    let source = r#"<root xmlns:p="urn:p" a="1" b="2"><item>t</item></root>"#;
+    let extra = [("file:///basic/two.xml", r#"<root a="1"/>"#)];
+    let first = run(body, source, &extra, false).unwrap();
+    let second = run(body, source, &extra, false).unwrap();
+    assert_eq!(first, second);
+    let (counts, ids) = first
+        .strip_prefix("<out>")
+        .and_then(|s| s.strip_suffix("</out>"))
+        .and_then(|s| s.split_once('|'))
+        .unwrap();
+    assert_eq!(counts, "11 11 true true true");
+    assert_eq!(
+        ids,
+        "d0n0,d0n1,d0n2,d0n4,d0n1nsp,d0n1nsxml,d0n6,d0n7,d1n0,d1n1,d1n2"
+    );
+}
+
 /// `current()` must keep taking the XSLT-level current item, not the XPath
 /// context item — the distinction the test above turns on.
 #[test]

@@ -4,6 +4,8 @@
 //! One `match` over [`XsltFn`], run as the `FunctionEvaluator` the XPath
 //! engine calls back into.
 
+use std::borrow::Cow;
+
 use xsd_schema::navigator::{DomNavigator, DomNodeType};
 use xsd_schema::types::{XmlAtomicValue, XmlTypeCode, XmlValue, XmlValueKind};
 use xsd_schema::xpath::functions::{
@@ -13,6 +15,7 @@ use xsd_schema::xpath::node_ops::compare_document_order;
 use xsd_schema::xpath::{DynamicContext, XPathError, XmlItem};
 
 use super::context::XsltContext;
+use super::keys::Sought;
 use super::Transformation;
 use crate::error::{codes, XsltError};
 use crate::functions::{expand_name_argument, NameScope, XsltFn};
@@ -433,18 +436,29 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
         args: Vec<XPathValue<Nav<'t>>>,
     ) -> Result<XPathValue<Nav<'t>>, XsltError> {
         let mut args = args.into_iter();
-        let name = self.key_name_argument(args.next().unwrap_or_else(XPathValue::empty))?;
+        let name = args.next().unwrap_or_else(XPathValue::empty);
+        // The usual call names the key with a string literal, whose text is
+        // the name: borrowed, with nothing to convert.
+        let name = match &name {
+            XPathValue::Item(XmlItem::Atomic(atom)) if converts_to_string(atom) => {
+                string_text(atom)
+            }
+            _ => None,
+        }
+        .map_or_else(|| self.key_name_argument(name.clone()).map(Cow::Owned), Ok)?;
         // > [ERR XTDE1260] It is a non-recoverable dynamic error if the value
         // > is not a valid QName, or if there is no namespace declaration in
         // > scope for the prefix of the QName, or if the name obtained by
         // > expanding the QName is not the same as the expanded name of any
         // > xsl:key declaration in the stylesheet.
         let (uri, local) = expand_name_argument(&self.name_scope(), XsltFn::Key, &name)?;
-        let qname = crate::names::QName::new(uri.as_str(), local);
-        let key = self.run.sheet.key_named(&qname).ok_or_else(|| {
+        let key = self.run.sheet.key_named(uri, local).ok_or_else(|| {
             XsltError::new(
                 codes::XTDE1260,
-                format!("key(): the stylesheet declares no key named {qname}"),
+                format!(
+                    "key(): the stylesheet declares no key named {}",
+                    crate::names::QName::new(uri, local)
+                ),
             )
         })?;
         let value = args.next().unwrap_or_else(XPathValue::empty);
@@ -479,21 +493,25 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
             ));
         }
         // "The set of requested key values is formed by atomizing the supplied
-        // value of the argument".
-        let sought = xsd_schema::xpath::functions::atomize_sequence(value)
-            .map_err(|e| self.run.xpath_error(e))?;
+        // value of the argument". One node with no type annotation atomizes to
+        // its string value, and one string-like value to itself (XPath 2.0
+        // §2.5.2): the lookup takes the text, and atomizes the item only if it
+        // needs the value.
+        let sought = match value {
+            XPathValue::Item(item) if Sought::lends_text(&item) => Sought::Item(item),
+            value => Sought::Values(
+                xsd_schema::xpath::functions::atomize_sequence(value)
+                    .map_err(|e| self.run.xpath_error(e))?,
+            ),
+        };
         // The key specifier is evaluated with the current group and captured
         // substrings of this call (see `Transformation::key_lookup`).
         let caller = super::keys::KeyCaller {
             group: self.cx.group.as_ref(),
             captured: self.cx.captured.as_ref(),
         };
-        let nodes = self
-            .run
-            .key_lookup(key, sought, &root, top.as_ref(), caller)?;
-        Ok(XPathValue::from_sequence(
-            nodes.into_iter().map(XmlItem::Node).collect(),
-        ))
+        self.run
+            .key_lookup(key, sought, &root, top.as_ref(), caller)
     }
 
     /// Whether the expression being evaluated has backwards-compatible
@@ -641,7 +659,7 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
     fn element_available(&self, name: &str) -> Result<bool, XsltError> {
         let (uri, local) =
             expand_name_argument(&self.name_scope(), XsltFn::ElementAvailable, name)?;
-        Ok(crate::functions::element_available(&uri, local))
+        Ok(crate::functions::element_available(uri, local))
     }
 
     /// §18.1.1 function-available: an unprefixed name takes the standard
@@ -664,11 +682,11 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
             Some(Some(arity)) => Some(arity),
             Some(None) => return Ok(false),
         };
-        let name = crate::names::QName::new(uri.as_str(), local);
+        let name = crate::names::QName::new(uri, local);
         Ok(self.run.sheet.has_stylesheet_function(&name, arity)
             || crate::functions::function_available(
                 self.run.sheet.functions(),
-                &uri,
+                uri,
                 local,
                 arity,
                 self.run.sheet.type_scope(),
@@ -689,7 +707,7 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
     /// and no built-in type matches it.
     fn type_available(&self, name: &str) -> Result<bool, XsltError> {
         let (uri, local) = expand_name_argument(&self.name_scope(), XsltFn::TypeAvailable, name)?;
-        Ok(self.run.sheet.type_scope().type_available(&uri, local))
+        Ok(self.run.sheet.type_scope().type_available(uri, local))
     }
 }
 /// An `xs:anyURI` atomic value.
@@ -710,6 +728,19 @@ fn single_string<N: DomNavigator>(value: Option<&XPathValue<N>>) -> Option<Strin
 /// conversions of XPath 2.0 §3.1.5: a string (or a type derived from it), an
 /// `xs:untypedAtomic` (cast to `xs:string`), or an `xs:anyURI` (promoted to
 /// `xs:string`, §B.1).
+/// The text of a value that [`converts_to_string`], borrowed; `None` when the
+/// value does not hold its text as one string.
+fn string_text(value: &XmlValue) -> Option<Cow<'_, str>> {
+    match &value.value {
+        XmlValueKind::Union(inner) => string_text(inner),
+        XmlValueKind::UntypedAtomic(text)
+        | XmlValueKind::Atomic(XmlAtomicValue::String(text) | XmlAtomicValue::AnyUri(text)) => {
+            Some(Cow::Borrowed(text))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn converts_to_string(value: &XmlValue) -> bool {
     let value = match &value.value {
         XmlValueKind::Union(inner) => inner,
