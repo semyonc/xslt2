@@ -149,7 +149,11 @@ impl<'a, 't> Transformation<'a, 't> {
     /// A `select` that gives one item whose typed value is certainly its string
     /// value lends that string (`DomNavigator::value_ref`); otherwise the
     /// strings are written into one buffer.
+    ///
+    /// Never inlined: there is one instance per `consume` closure, and each
+    /// inlined into its caller would add its locals to the caller's frame.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn simple_content<R>(
         &self,
         value: &ValueSource,
