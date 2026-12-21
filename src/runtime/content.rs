@@ -2,10 +2,11 @@
 //! document an `xsl:message` builds (§17).
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 
 use xsd_schema::document::BufferDocumentOptions;
 use xsd_schema::navigator::{DomNavigator, DomNodeType};
-use xsd_schema::types::value::XmlValue;
+use xsd_schema::types::value::{XmlAtomicValue, XmlValue, XmlValueKind};
 use xsd_schema::validation::validate_simple_type;
 use xsd_schema::xpath::functions::{atomize_sequence, XPathValue};
 use xsd_schema::xpath::XmlItem;
@@ -31,7 +32,7 @@ impl<'a, 't> Transformation<'a, 't> {
     }
 
     /// [`avt`](Self::avt), borrowed from the stylesheet when the template has no
-    /// expression.
+    /// expression. Every part is written into one string.
     pub(super) fn avt_text<'v>(
         &self,
         avt: &'v Avt,
@@ -55,13 +56,13 @@ impl<'a, 't> Transformation<'a, 't> {
                         // zero-length string."
                         let atoms = atomize_sequence(value).map_err(|e| self.xpath_error(e))?;
                         if let Some(first) = atoms.first() {
-                            out.push_str(&first.to_string_value());
+                            push_value_string(&mut out, first);
                         }
                     } else {
                         // §5.6: "This conversion is done using the rules given
                         // in 5.7.2 Constructing Simple Content" — "the separator
                         // is a single space character".
-                        out.push_str(&self.simple_strings(value)?.join(" "));
+                        self.push_simple_content(value, " ", &mut out)?;
                     }
                 }
             }
@@ -69,8 +70,8 @@ impl<'a, 't> Transformation<'a, 't> {
         Ok(Cow::Owned(out))
     }
 
-    /// Steps 1–4 of §5.7.2 over the value of an expression: the strings that
-    /// the separator then joins.
+    /// §5.7.2 over the value of an expression, appended to `out`: the strings of
+    /// steps 1–4, joined by `separator` (step 5).
     ///
     /// > 1. Zero-length text nodes in the sequence are discarded.
     /// > 2. Adjacent text nodes in the sequence are merged into a single text
@@ -80,61 +81,93 @@ impl<'a, 't> Transformation<'a, 't> {
     ///
     /// So a run of adjacent text nodes is one string, never separated
     /// (`avt-1205`: a function returning the text nodes `[`, `0`, `]` makes
-    /// `[0]`, not `[ 0 ]`), and every other item is atomized on its own. A
-    /// sequence with no text node in it is atomized in one call, as before
-    /// the merge existed.
-    pub(super) fn simple_strings(
+    /// `[0]`, not `[ 0 ]`), and every other item is atomized on its own. An
+    /// item whose typed value is certainly its string value (an untyped node,
+    /// a string-like or other single atomic value) is written as it is; every
+    /// other item is atomized by the engine (`atomize_sequence`).
+    pub(super) fn push_simple_content(
         &self,
         value: XPathValue<Nav<'t>>,
-    ) -> Result<Vec<String>, XsltError> {
-        let is_text = |item: &XmlItem<Nav<'t>>| matches!(item, XmlItem::Node(nav) if nav.node_type().is_text_like());
-        if !value.as_slice().iter().any(is_text) {
-            let atoms = atomize_sequence(value).map_err(|e| self.xpath_error(e))?;
-            return Ok(atoms.iter().map(|a| a.to_string_value()).collect());
-        }
-        let mut strings = Vec::new();
-        let mut pending: Option<String> = None;
-        for item in value.into_vec() {
-            if let XmlItem::Node(nav) = &item {
-                if nav.node_type().is_text_like() {
-                    pending
-                        .get_or_insert_with(String::new)
-                        .push_str(&nav.value());
-                    continue;
+        separator: &str,
+        out: &mut String,
+    ) -> Result<(), XsltError> {
+        let mut join = Joining::default();
+        match value {
+            XPathValue::Empty => {}
+            XPathValue::Item(item) => self.push_simple_item(item, separator, &mut join, out)?,
+            XPathValue::Sequence(items) => {
+                for item in items {
+                    self.push_simple_item(item, separator, &mut join, out)?;
                 }
             }
-            // Step 1 applies to the merged run: a run of zero-length text
-            // nodes is discarded as a whole.
-            if let Some(text) = pending.take().filter(|t| !t.is_empty()) {
-                strings.push(text);
-            }
-            let atoms =
-                atomize_sequence(XPathValue::from_item(item)).map_err(|e| self.xpath_error(e))?;
-            strings.extend(atoms.iter().map(|a| a.to_string_value()));
         }
-        if let Some(text) = pending.filter(|t| !t.is_empty()) {
-            strings.push(text);
-        }
-        Ok(strings)
+        Ok(())
     }
 
-    /// §5.7.2 Constructing Simple Content.
-    pub(super) fn simple_content(
+    /// One item of [`push_simple_content`](Self::push_simple_content).
+    fn push_simple_item(
+        &self,
+        item: XmlItem<Nav<'t>>,
+        separator: &str,
+        join: &mut Joining,
+        out: &mut String,
+    ) -> Result<(), XsltError> {
+        match &item {
+            XmlItem::Node(nav) if nav.node_type().is_text_like() => {
+                join.text(out, separator, &nav.value_ref());
+                return Ok(());
+            }
+            XmlItem::Node(nav) if is_untyped(nav) => {
+                join.begin(out, separator);
+                out.push_str(&nav.value_ref());
+                return Ok(());
+            }
+            XmlItem::Atomic(value) if is_single_atom(value) => {
+                join.begin(out, separator);
+                push_value_string(out, value);
+                return Ok(());
+            }
+            _ => {}
+        }
+        // Step 3 by the engine: a typed node's typed value (one value per item
+        // of a list type, none for a nilled element, FOTY0012 for element-only
+        // content). The item ends the text before it even when it atomizes to
+        // nothing: text nodes with an item between them are not adjacent.
+        let atoms =
+            atomize_sequence(XPathValue::from_item(item)).map_err(|e| self.xpath_error(e))?;
+        join.end_text();
+        for atom in &atoms {
+            join.begin(out, separator);
+            push_value_string(out, atom);
+        }
+        Ok(())
+    }
+
+    /// §5.7.2 Constructing Simple Content: the string of `value`, passed to
+    /// `consume`.
+    ///
+    /// A `select` that gives one item whose typed value is certainly its string
+    /// value lends that string (`DomNavigator::value_ref`); otherwise the
+    /// strings are written into one buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn simple_content<R>(
         &self,
         value: &ValueSource,
-        separator: Option<String>,
+        separator: Option<&str>,
         frame: &mut Frame<'t>,
         cx: &XsltContext<'t>,
         first_item_only: bool,
         default: SimpleDefault,
-    ) -> Result<String, XsltError> {
-        let separator = separator.unwrap_or_else(|| default.text().to_string());
-        // §19.1: "xsl:attribute, xsl:comment, xsl:processing-instruction,
-        // xsl:namespace, xsl:value-of … always evaluate the instructions in
-        // their contained sequence constructor in temporary output state."
-        let cx = &*cx.temporary_output();
+        consume: impl FnOnce(&str) -> Result<R, XsltError>,
+    ) -> Result<R, XsltError> {
+        let separator = separator.unwrap_or(default.text());
         match value {
             ValueSource::Select(id) => {
+                // An expression reaches no instruction that reads the output
+                // state (only `xsl:result-document` does, `results.rs`): a
+                // stylesheet function or a key specifier starts from an empty
+                // context. So the focus is not copied into temporary output
+                // state here.
                 let value = self.eval_expr(*id, frame, cx)?;
                 if first_item_only {
                     // §11.4.3, §9.10 row 5: "all items in the atomized result
@@ -143,17 +176,29 @@ impl<'a, 't> Transformation<'a, 't> {
                     // value of the first node (so two text nodes of the
                     // sequence are not merged first).
                     let atoms = atomize_sequence(value).map_err(|e| self.xpath_error(e))?;
-                    return Ok(atoms
-                        .first()
-                        .map(|a| a.to_string_value())
-                        .unwrap_or_default());
+                    let mut text = String::new();
+                    if let Some(first) = atoms.first() {
+                        push_value_string(&mut text, first);
+                    }
+                    return consume(&text);
                 }
-                Ok(self.simple_strings(value)?.join(&separator))
+                if let XPathValue::Item(item) = &value {
+                    if let Some(text) = single_item_string(item) {
+                        return consume(&text);
+                    }
+                }
+                let mut text = String::new();
+                self.push_simple_content(value, separator, &mut text)?;
+                consume(&text)
             }
             ValueSource::Content(body) => {
-                let mut collector = SimpleContentCollector::new(self);
+                // §19.1: "xsl:attribute, xsl:comment, xsl:processing-instruction,
+                // xsl:namespace, xsl:value-of … always evaluate the instructions in
+                // their contained sequence constructor in temporary output state."
+                let cx = &*cx.temporary_output();
+                let mut collector = SimpleContentCollector::new(self, separator);
                 self.eval_body(body, frame, cx, &mut collector)?;
-                collector.finish(&separator)
+                consume(&collector.finish())
             }
         }
     }
@@ -220,6 +265,106 @@ impl SimpleDefault {
     }
 }
 
+/// Steps 1, 2 and 5 of §5.7.2 as the strings arrive, written into one buffer:
+/// a separator before every string but the first; a run of text nodes is one
+/// string, which a zero-length piece neither starts nor ends, and which is
+/// discarded as a whole when every piece of it is zero-length.
+#[derive(Default)]
+struct Joining {
+    /// Whether a string has been written.
+    started: bool,
+    /// Whether the last string written is a run of text nodes still open.
+    in_text: bool,
+}
+
+impl Joining {
+    /// Starts a string that is not text: ends the text run before it.
+    fn begin(&mut self, out: &mut String, separator: &str) {
+        self.in_text = false;
+        if self.started {
+            out.push_str(separator);
+        }
+        self.started = true;
+    }
+
+    /// A text node: continues the open run, or starts one if it is not
+    /// zero-length.
+    fn text(&mut self, out: &mut String, separator: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if !self.in_text {
+            self.begin(out, separator);
+            self.in_text = true;
+        }
+        out.push_str(text);
+    }
+
+    /// An item that is not a text node and contributes no string: the text run
+    /// before it ends all the same.
+    fn end_text(&mut self) {
+        self.in_text = false;
+    }
+}
+
+/// Whether the typed value of `nav` is certainly its string value: a node
+/// with no type annotation that is not nilled. The navigator's typed value is
+/// then `TypedValue::Untyped`, which atomizes to the string value, as
+/// `xs:untypedAtomic` or (a comment, a processing instruction, a namespace
+/// node; XPath 2.0 §I.2) as `xs:string`. A node of a validated tree that has
+/// an annotation, `xs:untypedAtomic` and `xs:untyped` included, is atomized by
+/// the engine.
+fn is_untyped(nav: &Nav<'_>) -> bool {
+    nav.schema_binding().is_none() && !nav.is_nilled()
+}
+
+/// Whether atomizing `value` gives `value` itself: an atomic value, not a list
+/// (which atomizes to its members) or a union (to its member's value).
+fn is_single_atom(value: &XmlValue) -> bool {
+    matches!(
+        value.value,
+        XmlValueKind::Atomic(_) | XmlValueKind::UntypedAtomic(_)
+    )
+}
+
+/// Appends `XmlValue::to_string_value` of `value` to `out` (§5.7.2 step 4,
+/// "cast to a string"), without a string of its own.
+fn push_value_string(out: &mut String, value: &XmlValue) {
+    match &value.value {
+        XmlValueKind::Atomic(atom) => {
+            let _ = write!(out, "{atom}");
+        }
+        XmlValueKind::UntypedAtomic(text) => out.push_str(text),
+        XmlValueKind::Union(inner) => push_value_string(out, inner),
+        XmlValueKind::List { items, .. } => {
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(' ');
+                }
+                push_value_string(out, item);
+            }
+        }
+    }
+}
+
+/// The string §5.7.2 makes of one item, when no atomization by the engine is
+/// needed: a text node's or an untyped node's string value, borrowed where the
+/// navigator lends it, and an atomic value's string.
+fn single_item_string<'v>(item: &'v XmlItem<Nav<'_>>) -> Option<Cow<'v, str>> {
+    match item {
+        XmlItem::Node(nav) if nav.node_type().is_text_like() || is_untyped(nav) => {
+            Some(nav.value_ref())
+        }
+        XmlItem::Atomic(value) => match &value.value {
+            XmlValueKind::UntypedAtomic(text) => Some(Cow::Borrowed(text)),
+            XmlValueKind::Atomic(XmlAtomicValue::String(text)) => Some(Cow::Borrowed(text)),
+            XmlValueKind::Atomic(atom) => Some(Cow::Owned(atom.to_string())),
+            _ => None,
+        },
+        XmlItem::Node(_) => None,
+    }
+}
+
 /// Collects the result of a sequence constructor that feeds simple content
 /// (§5.7.2).
 ///
@@ -244,7 +389,7 @@ impl SimpleDefault {
 /// whose typed value is undefined, an element of element-only content, is
 /// FOTY0012). A node that already exists, sequenced into the content, is
 /// atomized the same way — its typed value, as through `select`
-/// (`Transformation::simple_strings`) —, and a copy (`xsl:copy-of`, untyped:
+/// (`Transformation::push_simple_content`) —, and a copy (`xsl:copy-of`, untyped:
 /// `validation="strip"`) contributes its string value. A parentless attribute
 /// atomizes to its typed value — the value of the type `xsl:attribute`
 /// validated it to, one string per item of a list type — or, unvalidated, to
@@ -253,8 +398,10 @@ impl SimpleDefault {
 /// to nothing (`push_atoms`).
 struct SimpleContentCollector<'r, 'a, 't> {
     run: &'r Transformation<'a, 't>,
-    parts: Vec<String>,
-    pending_text: Option<String>,
+    /// The strings so far, joined (step 5).
+    text: String,
+    separator: &'r str,
+    join: Joining,
     /// The element or document node being built at the top level, if any.
     nested: Option<ComplexContentNormalizer<'t, Validating<'r, 't>>>,
     /// Whether that node is a document node.
@@ -266,11 +413,12 @@ struct SimpleContentCollector<'r, 'a, 't> {
 }
 
 impl<'r, 'a, 't> SimpleContentCollector<'r, 'a, 't> {
-    fn new(run: &'r Transformation<'a, 't>) -> Self {
+    fn new(run: &'r Transformation<'a, 't>, separator: &'r str) -> Self {
         Self {
             run,
-            parts: Vec::new(),
-            pending_text: None,
+            text: String::new(),
+            separator,
+            join: Joining::default(),
             nested: None,
             document: false,
             depth: 0,
@@ -278,25 +426,15 @@ impl<'r, 'a, 't> SimpleContentCollector<'r, 'a, 't> {
         }
     }
 
-    fn flush_text(&mut self) {
-        if let Some(text) = self.pending_text.take() {
-            // Step 1: a zero-length text node is discarded — after step 2's
-            // merge it is the run as a whole that has to be empty.
-            if !text.is_empty() {
-                self.parts.push(text);
-            }
-        }
-    }
-
+    /// A text node's string: merged with the text before it (steps 1 and 2).
     fn push_text(&mut self, s: &str) {
-        self.pending_text
-            .get_or_insert_with(String::new)
-            .push_str(s);
+        self.join.text(&mut self.text, self.separator, s);
     }
 
-    fn push_atomic(&mut self, s: String) {
-        self.flush_text();
-        self.parts.push(s);
+    /// The string of an item that is not a text node.
+    fn push_atomic(&mut self, s: &str) {
+        self.join.begin(&mut self.text, self.separator);
+        self.text.push_str(s);
     }
 
     /// Contributes what a non-text item atomized to (§5.7.2 steps 3 and 4). The item ends the
@@ -304,14 +442,15 @@ impl<'r, 'a, 't> SimpleContentCollector<'r, 'a, 't> {
     /// content): "Adjacent text nodes in the sequence are merged" — and text nodes with an item
     /// between them are not adjacent.
     fn push_atoms(&mut self, atoms: Vec<XmlValue>) {
-        self.flush_text();
-        self.parts
-            .extend(atoms.iter().map(|atom| atom.to_string_value()));
+        self.join.end_text();
+        for atom in &atoms {
+            self.join.begin(&mut self.text, self.separator);
+            push_value_string(&mut self.text, atom);
+        }
     }
 
-    fn finish(mut self, separator: &str) -> Result<String, XsltError> {
-        self.flush_text();
-        Ok(self.parts.join(separator))
+    fn finish(self) -> String {
+        self.text
     }
 
     /// Opens a node built at the top level: an element (`document = false`)
@@ -407,7 +546,7 @@ impl<'t> Receiver<'t> for SimpleContentCollector<'_, '_, 't> {
             return self.nested()?.namespace(prefix, uri);
         }
         // A parentless namespace node atomizes to its string value, the URI.
-        self.push_atomic(uri.to_string());
+        self.push_atomic(uri);
         Ok(())
     }
     fn attribute(
@@ -435,7 +574,7 @@ impl<'t> Receiver<'t> for SimpleContentCollector<'_, '_, 't> {
                         .map_err(|e| self.run.xpath_error(e))?;
                 self.push_atoms(atoms);
             }
-            None => self.push_atomic(value.to_string()),
+            None => self.push_atomic(value),
         }
         Ok(())
     }
@@ -462,14 +601,14 @@ impl<'t> Receiver<'t> for SimpleContentCollector<'_, '_, 't> {
         if self.depth > 0 {
             return self.nested()?.comment(s);
         }
-        self.push_atomic(s.to_string());
+        self.push_atomic(s);
         Ok(())
     }
     fn pi(&mut self, target: &str, data: &str) -> Result<(), XsltError> {
         if self.depth > 0 {
             return self.nested()?.pi(target, data);
         }
-        self.push_atomic(data.to_string());
+        self.push_atomic(data);
         Ok(())
     }
     fn end_element(&mut self) -> Result<(), XsltError> {
@@ -491,15 +630,16 @@ impl<'t> Receiver<'t> for SimpleContentCollector<'_, '_, 't> {
             XmlItem::Atomic(value) => {
                 // §5.7.2 step 4: "every value in the atomized sequence is
                 // cast to a string" — for an xs:QName, its lexical form.
-                self.push_atomic(value.to_string_value());
+                self.join.begin(&mut self.text, self.separator);
+                push_value_string(&mut self.text, value);
             }
             XmlItem::Node(nav) if nav.node_type().is_text_like() => {
                 // "Adjacent text nodes in the sequence are merged."
-                self.push_text(&nav.value());
+                self.push_text(&nav.value_ref());
             }
             XmlItem::Node(_) => {
                 // Step 3: atomized — a typed node contributes its typed value, one string per
-                // item, as through `select` (`simple_strings`).
+                // item, as through `select` (`push_simple_content`).
                 let atoms = atomize_sequence(XPathValue::from_item(item.clone()))
                     .map_err(|e| self.run.xpath_error(e))?;
                 self.push_atoms(atoms);
@@ -542,7 +682,7 @@ impl<'t> Receiver<'t> for SimpleContentCollector<'_, '_, 't> {
             // `strip` (and what validation does not apply to): untyped, so the typed value is the
             // string value of the original.
             _ => {
-                self.push_atomic(nav.value());
+                self.push_atomic(&nav.value_ref());
                 Ok(())
             }
         }

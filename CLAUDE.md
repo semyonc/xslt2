@@ -180,7 +180,7 @@ The integration tests, by subject:
 
 | Subject | Files |
 |---|---|
-| The core | `end_to_end`, `basic_semantics`, `dynamic_context`, `architecture_invariants`, `conformance_regressions`, `static_checks`, `use_when_and_not_implemented`, `compatibility`, `recursion_depth`, `stack_guard` |
+| The core | `end_to_end`, `basic_semantics`, `dynamic_context`, `architecture_invariants`, `conformance_regressions`, `static_checks`, `use_when_and_not_implemented`, `compatibility`, `recursion_depth`, `stack_guard`, `simple_content` |
 | Namespaces | `namespaces`, `ns_inherit` |
 | Patterns, keys, functions | `pattern_predicates`, `pattern_recovery_and_untyped_tests`, `keys`, `stylesheet_functions`, `fn_error` |
 | Sorting, grouping, collations | `sorting`, `grouping`, `grouping_patterns_and_keys`, `uca_collations`, `collations_without_icu`, `collation_indexes_and_uca_parameters`, `uca_case_order_and_substrings` |

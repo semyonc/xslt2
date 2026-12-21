@@ -27,16 +27,20 @@ impl<'a, 't> Transformation<'a, 't> {
     ) -> Result<XPathValue<Nav<'t>>, XsltError> {
         // §19.1: "xsl:variable, xsl:param, xsl:with-param … always evaluate
         // the instructions in their contained sequence constructor in
-        // temporary output state."
-        let cx = &*cx.temporary_output();
+        // temporary output state." An expression reaches no instruction that
+        // reads the output state (only `xsl:result-document` does): a
+        // stylesheet function or a key specifier starts from an empty context.
+        // So only a sequence constructor copies the focus into that state.
         let raw = match value {
             VarValue::Select(id) => self.eval_expr(*id, frame, cx)?,
             VarValue::Sequence(body) => {
+                let cx = &*cx.temporary_output();
                 let mut collector = self.collector();
                 self.eval_body(body, frame, cx, &mut collector)?;
                 XPathValue::from_sequence(collector.into_items())
             }
             VarValue::Tree { body, ctx: sc } => {
+                let cx = &*cx.temporary_output();
                 let node = self.temporary_tree(body, *sc, frame, cx)?;
                 XPathValue::from_node(node)
             }

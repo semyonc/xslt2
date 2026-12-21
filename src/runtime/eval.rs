@@ -80,18 +80,18 @@ impl<'a, 't> Transformation<'a, 't> {
                 disable_output_escaping,
             } => {
                 let separator = match separator {
-                    Some(avt) => Some(self.avt(avt, frame, cx)?),
+                    Some(avt) => Some(self.avt_text(avt, frame, cx)?),
                     None => None,
                 };
-                let text = self.simple_content(
+                self.simple_content(
                     value,
-                    separator,
+                    separator.as_deref(),
                     frame,
                     cx,
                     *first_item_only,
                     SimpleDefault::of(value),
-                )?;
-                out.text(&text, *disable_output_escaping)
+                    |text| out.text(text, *disable_output_escaping),
+                )
             }
 
             InstructionKind::Sequence { select } => {
@@ -357,20 +357,20 @@ impl<'a, 't> Transformation<'a, 't> {
                     })?,
                 };
                 let separator = match separator {
-                    Some(avt) => Some(self.avt(avt, frame, cx)?),
+                    Some(avt) => Some(self.avt_text(avt, frame, cx)?),
                     None => None,
                 };
+                let prefix = if uri.is_empty() { "" } else { prefix };
+                let name = Name::qualified(prefix, local, &uri);
                 let text = self.simple_content(
                     value,
-                    separator,
+                    separator.as_deref(),
                     frame,
                     cx,
                     false,
                     SimpleDefault::of(value),
+                    |text| Ok(constructed_attribute_value(&name, text.into()).into_owned()),
                 )?;
-                let prefix = if uri.is_empty() { "" } else { prefix };
-                let name = Name::qualified(prefix, local, &uri);
-                let text = constructed_attribute_value(&name, text.into()).into_owned();
                 let (text, binding) = self.validate_attribute(validation, &name, text)?;
                 out.attribute(&name, &text, binding)
             }
@@ -384,8 +384,15 @@ impl<'a, 't> Transformation<'a, 't> {
                         format!("{prefix:?} is not a namespace prefix"),
                     ));
                 }
-                let uri =
-                    self.simple_content(value, None, frame, cx, false, SimpleDefault::Space)?;
+                let uri = self.simple_content(
+                    value,
+                    None,
+                    frame,
+                    cx,
+                    false,
+                    SimpleDefault::Space,
+                    |uri| Ok(uri.to_string()),
+                )?;
                 if uri.is_empty() {
                     return Err(XsltError::new(
                         codes::XTDE0930,
@@ -402,11 +409,15 @@ impl<'a, 't> Transformation<'a, 't> {
                 out.namespace(prefix, &uri)
             }
 
-            InstructionKind::Comment { value } => {
-                let text =
-                    self.simple_content(value, None, frame, cx, false, SimpleDefault::Space)?;
-                out.comment(&repair_comment(&text))
-            }
+            InstructionKind::Comment { value } => self.simple_content(
+                value,
+                None,
+                frame,
+                cx,
+                false,
+                SimpleDefault::Space,
+                |text| out.comment(&repair_comment(text)),
+            ),
 
             InstructionKind::ProcessingInstruction { name, value } => {
                 let target = self.avt(name, frame, cx)?;
@@ -417,9 +428,15 @@ impl<'a, 't> Transformation<'a, 't> {
                         format!("{target:?} is not a processing-instruction target"),
                     ));
                 }
-                let text =
-                    self.simple_content(value, None, frame, cx, false, SimpleDefault::Space)?;
-                out.pi(target, &repair_pi_data(whitespace::trim_start(&text)))
+                self.simple_content(
+                    value,
+                    None,
+                    frame,
+                    cx,
+                    false,
+                    SimpleDefault::Space,
+                    |text| out.pi(target, &repair_pi_data(whitespace::trim_start(text))),
+                )
             }
 
             InstructionKind::Document { validation, body } => {

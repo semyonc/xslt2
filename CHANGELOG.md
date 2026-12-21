@@ -87,6 +87,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of 3,150. Results are unchanged: every evaluation of a transformation sees
   the same `current-dateTime()` and the same implicit timezone, nested
   evaluations included.
+- Simple content and attribute value templates are written into one string.
+  `xsl:value-of`, `xsl:attribute`, `xsl:comment`, `xsl:processing-instruction`,
+  `xsl:namespace` and the expressions of an attribute value template append
+  each string to it with the separator between, instead of building a list of
+  strings and joining it. A value that is one untyped node or one atomic value
+  is written as it is; a node whose typed value may differ from its string
+  value is atomized as before. `<x a="{@sku}"/>` costs about 5,900
+  instructions and one allocation per item instead of 8,300 and six, and
+  `<xsl:value-of select="@sku"/>` about 5,700 and one instead of 8,700 and
+  seven. The transform phase of a workload of template rules and attribute
+  value templates takes about 20 % fewer instructions.
 
 ### Fixed
 
