@@ -75,7 +75,12 @@ impl<'a, 't> Transformation<'a, 't> {
                     dynamic.context_item = item;
                     dynamic.context_position = position;
                     dynamic.context_size = size;
-                    dynamic.set_function_evaluator(Some(&evaluator));
+                    // An expression that calls only the engine's own
+                    // functions is evaluated with the engine's evaluator,
+                    // which is what `XsltEvaluator` hands those calls to.
+                    if !compiled.builtin_calls_only {
+                        dynamic.set_function_evaluator(Some(&evaluator));
+                    }
                     // Compiled regular expressions outlive this evaluation.
                     dynamic.set_regex_cache(Some(&self.xpath_regexes));
                 })

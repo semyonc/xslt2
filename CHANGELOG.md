@@ -136,6 +136,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it is used with, not at each call, and reads a literal picture and a value of
   one item where they are. A call with a literal picture costs about 5,500
   fewer instructions and eight fewer allocations.
+- An XPath expression whose function calls are all to the F&O library is
+  evaluated with the XPath engine's own function evaluator, which is where the
+  XSLT one sent those calls: the results are the same, and `count`, `exists`
+  and `empty` of a path read the nodes without collecting them first. A
+  `count()` of a path costs about 50 fewer instructions and no allocation; a
+  stylesheet that counts and tests paths takes about 22 % fewer instructions
+  and half the allocations in its transform phase.
 
 ### Fixed
 

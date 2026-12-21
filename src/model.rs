@@ -123,6 +123,14 @@ pub struct CompiledExpr {
     /// stylesheet can write — an `fn:error` QName included — can produce such
     /// an error.
     pub(crate) deferred: Option<XsltError>,
+    /// Every function call of `expr` is bound to a function of the engine's own
+    /// library (a built-in handle). `XsltEvaluator` hands such a call to the
+    /// engine's built-in evaluator unchanged, so the expression is evaluated
+    /// without it (`Transformation::eval_expr`): the same functions, the same
+    /// results, and the engine may use what it does only under its own
+    /// evaluator (a `count`, `exists` or `empty` that reads its path argument
+    /// without collecting it).
+    pub(crate) builtin_calls_only: bool,
 }
 
 /// One part of an attribute value template (§5.6).

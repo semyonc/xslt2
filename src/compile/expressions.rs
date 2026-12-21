@@ -13,6 +13,18 @@ use crate::receiver::Nav;
 use crate::stylesheet::{attr_local, static_context_of, Module, StaticContextId};
 use crate::whitespace;
 
+/// Whether every function call in `expr` is bound to a built-in handle of the
+/// engine (see `CompiledExpr::builtin_calls_only`). Every node of the arena is
+/// looked at, so a call the evaluation never reaches counts too.
+fn builtin_calls_only(expr: &XPathExpr) -> bool {
+    expr.arena().iter().all(|(_, node)| match node {
+        xsd_schema::xpath::ast::AstNode::FunctionCall(call) => call
+            .function_handle
+            .is_some_and(|handle| handle.is_builtin()),
+        _ => true,
+    })
+}
+
 impl<'a, 'm, 't> Builder<'a, 'm, 't> {
     // ── Static contexts ──────────────────────────────────────────────────
 
@@ -247,12 +259,14 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
                 VarLocation::Global(index) => globals.push((slot, index)),
             }
         }
+        let builtin_calls_only = builtin_calls_only(&expr);
         self.exprs.push(CompiledExpr {
             expr,
             ctx,
             locals: locals.into(),
             globals: globals.into(),
             deferred: None,
+            builtin_calls_only,
         });
         Ok(ExprId(self.exprs.len() as u32 - 1))
     }
@@ -282,6 +296,7 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
             locals: Box::default(),
             globals: Box::default(),
             deferred: Some(XsltError::new(error.code, message)),
+            builtin_calls_only: false,
         });
         Ok(ExprId(self.exprs.len() as u32 - 1))
     }
@@ -427,12 +442,14 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
             })?;
         // `$value` is bound by the caller (`Transformation::apply_probe`),
         // not from a frame.
+        let builtin_calls_only = builtin_calls_only(&expr);
         self.exprs.push(CompiledExpr {
             expr,
             ctx,
             locals: Box::default(),
             globals: Box::default(),
             deferred: None,
+            builtin_calls_only,
         });
         Ok(ExprId(self.exprs.len() as u32 - 1))
     }

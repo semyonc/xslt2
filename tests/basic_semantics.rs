@@ -1009,3 +1009,90 @@ fn the_text_method_reports_an_unrepresentable_character() {
     // written as it stands.
     assert_eq!(text("a &lt; it's").unwrap(), "a < it's");
 }
+
+// ── built-in functions in every kind of expression ───────────────────────
+
+/// The functions of F&O, called from every kind of expression a stylesheet
+/// has — a test, a select, an attribute value template, a sort key, a pattern
+/// predicate, a predicate inside a path — alone or beside calls of XSLT and
+/// stylesheet functions, give their results: paths read by `count`, `exists`
+/// and `empty`, regular expressions used once per item, a collation named by
+/// its URI, `fn:trace` (F&O §4.2: "returns $value"), and the default collation
+/// for `distinct-values`.
+#[test]
+fn built_in_functions_give_their_results_in_every_kind_of_expression() {
+    let out = transform(
+        r#"<xsl:function name="f:twice" xmlns:f="urn:f"><xsl:param name="n"/><xsl:sequence select="2 * $n"/></xsl:function>
+           <xsl:template match="/">
+             <out exists="{exists(doc/i[@n = '2'])}" empty="{empty(doc/i[@n = '4'])}">
+               <xsl:if test="count(doc/i[contains(., 'a')]) = 2"><two/></xsl:if>
+               <xsl:for-each select="doc/i[matches(., '^[a-z]$')]">
+                 <xsl:sort select="xs:integer(@n)" order="descending" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
+                 <m n="{@n}" up="{upper-case(.)}"/>
+               </xsl:for-each>
+               <v><xsl:value-of select="string-join(tokenize('a,b,,c', ','), '|'), replace('abc', 'b', 'X'),
+                   compare('a', 'A', 'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive'),
+                   count(distinct-values(doc/i)), trace(count(doc/i), 'items'),
+                   round-half-to-even(2.5), string(number('x')), f:twice(count(doc/i[. = 'a']))" xmlns:f="urn:f"/></v>
+               <xsl:apply-templates select="doc/i"/>
+             </out>
+           </xsl:template>
+           <xsl:template match="i[starts-with(., 'c')]"><c n="{@n}"/></xsl:template>
+           <xsl:template match="i"/>"#,
+        r#"<doc><i n="1">a</i><i n="2">A</i><i n="3">a</i><i n="10">c</i></doc>"#,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        r#"<out exists="true" empty="true"><two/><m n="10" up="C"/><m n="3" up="A"/><m n="1" up="A"/><v>a|b||c aXc 0 3 4 2 NaN 4</v><c n="10"/></out>"#
+    );
+}
+
+/// F&O §3: "The fn:error function raises an error"; with no argument "the
+/// error code is err:FOER0000". An error a built-in function raises keeps its
+/// code, its namespace and its description, wherever the call stands.
+#[test]
+fn errors_of_built_in_functions_keep_their_codes() {
+    let source = r#"<doc><i>a</i><i>b</i></doc>"#;
+    let error = |select: &str| {
+        transform(
+            &format!(r#"<xsl:template match="/"><out><xsl:value-of select="{select}"/></out></xsl:template>"#),
+            source,
+        )
+        .expect_err(select)
+    };
+    let raised = error("error(QName('urn:e', 'e:mine'), 'boom')");
+    assert_eq!(
+        (raised.code.as_str(), raised.error_namespace()),
+        ("mine", Some("urn:e"))
+    );
+    assert!(raised.message.contains("boom"), "{}", raised.message);
+    assert!(raised.is_raised());
+    let inner = error("count(doc/i[error(QName('', 'inner'), 'x')])");
+    assert_eq!(
+        (inner.code.as_str(), inner.error_namespace()),
+        ("inner", Some(""))
+    );
+    let unnamed = error("error()");
+    assert_eq!(unnamed.code, "FOER0000", "{unnamed}");
+    assert!(unnamed.is_raised());
+    for (select, code) in [("abs('a')", "XPTY0004"), ("exactly-one(doc/i)", "FORG0005")] {
+        let e = error(select);
+        assert_eq!(e.code, code, "{select}: {e}");
+        assert!(!e.is_raised(), "{select}");
+    }
+}
+
+/// §3.8: under backwards-compatible behaviour an expression is evaluated with
+/// XPath 1.0 compatibility mode, whose function conversion rules (XPath 2.0
+/// §3.1.5) take the first item of a sequence and convert a string to a number
+/// for a numeric parameter.
+#[test]
+fn built_in_functions_convert_their_arguments_in_xpath_1_0_compatibility_mode() {
+    let out = transform(
+        r#"<xsl:template match="/" version="1.0"><out><xsl:value-of select="substring('12345', '2', '3')"/>|<xsl:value-of select="string-length(doc/i)"/>|<xsl:value-of select="floor('2.5')"/></out></xsl:template>"#,
+        r#"<doc><i>abc</i><i>de</i></doc>"#,
+    )
+    .unwrap();
+    assert_eq!(out, "<out>234|3|2</out>");
+}
