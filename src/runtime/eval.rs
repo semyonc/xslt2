@@ -37,6 +37,42 @@ impl<'a, 't> Transformation<'a, 't> {
         Ok(())
     }
 
+    /// The value of a sequence constructor evaluated as a sequence (§5.7: the
+    /// "result sequence"), for a construct with an `as` attribute or a
+    /// stylesheet function.
+    ///
+    /// A constructor that is one `xsl:sequence select` has the value of the
+    /// `select` (§11.9.1: "The items in the sequence that results from
+    /// evaluating the select expression are added to the result sequence"):
+    /// it is evaluated as [`Self::eval`] would — after the stack guard, an
+    /// error without a location taking the instruction's — without a
+    /// collector.
+    pub(super) fn sequence_value(
+        &self,
+        body: &Body,
+        frame: &mut Frame<'t>,
+        cx: &XsltContext<'t>,
+    ) -> Result<XPathValue<Nav<'t>>, XsltError> {
+        if let [instruction] = body.0.as_slice() {
+            if let InstructionKind::Sequence { select: Some(id) } = &instruction.kind {
+                return match self
+                    .check_stack()
+                    .and_then(|()| self.eval_expr(*id, frame, cx))
+                {
+                    // The form a collector's result has: one item is an item.
+                    Ok(XPathValue::Sequence(items)) if items.len() < 2 => {
+                        Ok(XPathValue::from_sequence(items))
+                    }
+                    Ok(value) => Ok(value),
+                    Err(e) => Err(e.or_location(&instruction.location(self.sheet))),
+                };
+            }
+        }
+        let mut collector = self.collector();
+        self.eval_body(body, frame, cx, &mut collector)?;
+        Ok(XPathValue::from_sequence(collector.into_items()))
+    }
+
     /// Evaluates one instruction, after the stack guard
     /// (`TransformOptions::stack_limit`): instructions nest on the host stack
     /// — a literal result element's content, an `xsl:if` body, an

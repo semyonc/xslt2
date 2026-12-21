@@ -388,17 +388,15 @@ impl<'a, 't> Transformation<'a, 't> {
         // Tunnel parameters travel through every call (§10.1.2).
         let tunnelled: Vec<_> = params.iter().filter(|(_, _, t)| *t).collect();
         if !tunnelled.is_empty() {
-            let mut map = (*cx.tunnel).clone();
+            let mut map = cx.tunnel.as_deref().cloned().unwrap_or_default();
             for (name, value, _) in tunnelled {
                 map.insert(name.clone(), value.clone());
             }
-            inner.tunnel = Rc::new(map);
+            inner.tunnel = Some(Rc::new(map));
         }
         self.bind_params(&rule.params, &params, &mut frame, &inner, how)?;
         if rule.as_type.is_some() {
-            let mut collector = self.collector();
-            self.eval_body(&rule.body, &mut frame, &inner, &mut collector)?;
-            let value = XPathValue::from_sequence(collector.into_items());
+            let value = self.sequence_value(&rule.body, &mut frame, &inner)?;
             let value = self.convert(value, rule.as_type.as_ref(), codes::XTTE0505)?;
             // A zero-length text node of the result is an item too: in
             // content it vanishes (§5.7.1), but it still makes the initial
@@ -432,7 +430,10 @@ impl<'a, 't> Transformation<'a, 't> {
     ) -> Result<(), XsltError> {
         for param in declared {
             let value = if param.tunnel {
-                cx.tunnel.get(&param.name).cloned()
+                cx.tunnel
+                    .as_ref()
+                    .and_then(|tunnel| tunnel.get(&param.name))
+                    .cloned()
             } else {
                 supplied
                     .iter()

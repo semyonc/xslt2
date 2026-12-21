@@ -111,7 +111,10 @@ pub struct XsltContext<'t> {
     /// The current template rule (§5.4) — one *alternative* of a declaration's
     /// pattern, because that is what §6.4 calls a template rule.
     pub current_rule: Option<RuleId>,
-    pub tunnel: Rc<TunnelMap<'t>>,
+    /// The tunnel parameters; `None` when there are none, so that a context
+    /// with none — every one built from [`empty`](Self::empty) — allocates
+    /// nothing for them.
+    pub tunnel: Option<Rc<TunnelMap<'t>>>,
     /// The current group and grouping key (§14.1, §14.2); `None` when both are
     /// the empty sequence. §5.4.4: set by `xsl:for-each-group`, cleared by
     /// "calls on stylesheet functions" — and by nothing else, so a template
@@ -167,7 +170,7 @@ impl<'t> XsltContext<'t> {
             current: None,
             mode: ModeKey::Default,
             current_rule: None,
-            tunnel: Rc::new(TunnelMap::default()),
+            tunnel: None,
             group: None,
             captured: None,
             final_output: false,

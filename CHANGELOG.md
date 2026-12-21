@@ -109,6 +109,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transform phase of a workload of `key()` lookups takes about 27 % fewer
   instructions, and one that groups with `generate-id()` and `key()` (the
   Muenchian method) about 42 % fewer.
+- Stylesheet functions cost less to call. A function body, or the content of a
+  template or variable with `as`, that is one `xsl:sequence` has the value of
+  its `select`, with no collector in between; the dynamic context of a function
+  body allocates nothing; and a required type that is `item()`, `node()`,
+  `element()`, `element(N)`, `attribute()`, `attribute(N)`,
+  `empty-sequence()` or a built-in atomic type, with any occurrence indicator,
+  accepts a value that matches it as it is without evaluating `instance of`.
+  A call of a function whose body is one `xsl:sequence` costs about 1,500 fewer
+  instructions and three fewer allocations; with `as="xs:decimal"` on its
+  parameter and result about 5,200 fewer and five fewer, and with
+  `as="element(item)*"` about 5,000 fewer and five fewer. The transform phase
+  of a workload of stylesheet functions takes about 20 % fewer instructions.
 
 ### Fixed
 

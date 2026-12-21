@@ -2,7 +2,9 @@
 //! binding takes, the temporary tree a sequence constructor builds (§9.4) and
 //! the function conversion rules an `as` attribute applies (§9.3).
 
+use xsd_schema::navigator::{DomNavigator, DomNodeType};
 use xsd_schema::types::XmlTypeCode;
+use xsd_schema::xpath::cast::type_matches;
 use xsd_schema::xpath::functions::{atomize_sequence, XPathValue};
 use xsd_schema::xpath::XmlItem;
 
@@ -13,6 +15,43 @@ use crate::model::*;
 use crate::receiver::{
     Annotations, Boundary, ComplexContentNormalizer, Nav, Receiver, ResultBuilder,
 };
+
+/// Whether `value` matches `native` by the rules of SequenceType matching
+/// (XPath 2.0 §2.5.4), the rules the compiled `instance of` applies: the
+/// occurrence indicator allows the number of items and every item matches the
+/// item type. `false` means only "not decided here".
+fn matches_natively(value: &XPathValue<Nav<'_>>, native: &NativeType) -> bool {
+    let items = match value {
+        XPathValue::Empty => &[][..],
+        XPathValue::Item(item) => std::slice::from_ref(item),
+        XPathValue::Sequence(items) => items.as_slice(),
+    };
+    if let NativeItem::Empty = native.item {
+        return items.is_empty();
+    }
+    if !native.occurrence.allows(items.len()) {
+        return false;
+    }
+    let named = |nav: &Nav<'_>, kind: DomNodeType, name: &Option<(String, String)>| {
+        nav.node_type() == kind
+            && name
+                .as_ref()
+                .is_none_or(|(uri, local)| nav.local_name() == local && nav.namespace_uri() == uri)
+    };
+    items.iter().all(|item| match (&native.item, item) {
+        (NativeItem::AnyItem, _) | (NativeItem::AnyNode, XmlItem::Node(_)) => true,
+        (NativeItem::Element(name), XmlItem::Node(nav)) => named(nav, DomNodeType::Element, name),
+        (NativeItem::Attribute(name), XmlItem::Node(nav)) => {
+            named(nav, DomNodeType::Attribute, name)
+        }
+        // The engine's own test for an atomic type (`type_matches`): the
+        // value's type is the target or derived from it.
+        (NativeItem::Atomic(target), XmlItem::Atomic(atom)) => {
+            type_matches(atom.type_code, *target)
+        }
+        _ => false,
+    })
+}
 
 impl<'a, 't> Transformation<'a, 't> {
     // ── Values ───────────────────────────────────────────────────────────
@@ -35,9 +74,7 @@ impl<'a, 't> Transformation<'a, 't> {
             VarValue::Select(id) => self.eval_expr(*id, frame, cx)?,
             VarValue::Sequence(body) => {
                 let cx = &*cx.temporary_output();
-                let mut collector = self.collector();
-                self.eval_body(body, frame, cx, &mut collector)?;
-                XPathValue::from_sequence(collector.into_items())
+                self.sequence_value(body, frame, cx)?
             }
             VarValue::Tree { body, ctx: sc } => {
                 let cx = &*cx.temporary_output();
@@ -200,6 +237,13 @@ impl<'a, 't> Transformation<'a, 't> {
         value: &XPathValue<Nav<'t>>,
         check: &TypeCheck,
     ) -> Result<bool, XsltError> {
+        if check
+            .native
+            .as_ref()
+            .is_some_and(|native| matches_natively(value, native))
+        {
+            return Ok(true);
+        }
         let result = self.apply_probe(check.test, value.clone())?;
         Ok(result.as_bool().unwrap_or(false))
     }

@@ -400,6 +400,65 @@ pub struct TypeCheck {
     /// `xpath-default-namespace` of the XML Schema namespace, are recognised
     /// as what they are. `None` for anything else.
     pub target: Option<xsd_schema::types::XmlTypeCode>,
+    /// The required type, when it is one the run matches without evaluating
+    /// `test` (see [`NativeType`]); `None` for every other.
+    pub native: Option<NativeType>,
+}
+
+/// A sequence type (XPath 2.0 §2.5.3) of the forms a run matches directly:
+/// an item type of [`NativeItem`] with its occurrence indicator.
+///
+/// A direct match answers only "yes": a value it does not accept goes to the
+/// compiled `instance of` (`TypeCheck::test`), which stays the definition of
+/// the type, and then to the function conversion rules.
+pub struct NativeType {
+    pub item: NativeItem,
+    pub occurrence: Occurrence,
+}
+
+/// The item types of a [`NativeType`] (XPath 2.0 §2.5.4).
+pub enum NativeItem {
+    /// `empty-sequence()`: "matches a value that is the empty sequence".
+    Empty,
+    /// `item()`: "matches any single item".
+    AnyItem,
+    /// `node()`: "matches any node".
+    AnyNode,
+    /// `element()`, `element(*)`, or `element(N)` with N's expanded name
+    /// `(uri, local)`, an unprefixed N in the default element/type namespace:
+    /// "matches any single element node, regardless of its name or type
+    /// annotation" / "an element node whose name is ElementName, regardless of
+    /// its type annotation or nilled property".
+    Element(Option<(String, String)>),
+    /// `attribute()`, `attribute(*)`, or `attribute(N)`, an unprefixed N in no
+    /// namespace.
+    Attribute(Option<(String, String)>),
+    /// A built-in atomic type: "An AtomicType AtomicType matches an atomic
+    /// value whose actual type is AtomicType or is derived from AtomicType".
+    Atomic(xsd_schema::types::XmlTypeCode),
+}
+
+/// An occurrence indicator (XPath 2.0 §2.5.4: "? matches zero or one items",
+/// "* matches zero or more items", "+ matches one or more items"; without one,
+/// exactly one item).
+#[derive(Clone, Copy)]
+pub enum Occurrence {
+    One,
+    Optional,
+    ZeroOrMore,
+    OneOrMore,
+}
+
+impl Occurrence {
+    /// Whether a sequence of `count` items has this occurrence.
+    pub fn allows(self, count: usize) -> bool {
+        match self {
+            Occurrence::One => count == 1,
+            Occurrence::Optional => count <= 1,
+            Occurrence::ZeroOrMore => true,
+            Occurrence::OneOrMore => count >= 1,
+        }
+    }
 }
 
 /// `xsl:with-param` (§10.1.1).

@@ -322,6 +322,7 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
         } else {
             None
         };
+        let native = self.native_type(&text, &item, target, ctx);
         Ok(TypeCheck {
             text,
             test,
@@ -329,7 +330,85 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
             atomic,
             item_type: item,
             target,
+            native,
         })
+    }
+
+    /// The `as` type `text` (item type `item`, built-in atomic type `target`)
+    /// as a [`NativeType`], when it is one of its forms. Called after the
+    /// compiled test has accepted the text, so its syntax is valid.
+    fn native_type(
+        &self,
+        text: &str,
+        item: &str,
+        target: Option<XmlTypeCode>,
+        ctx: StaticContextId,
+    ) -> Option<NativeType> {
+        let occurrence = match whitespace::trim(text.get(item.len()..)?) {
+            "" => Occurrence::One,
+            "?" => Occurrence::Optional,
+            "*" => Occurrence::ZeroOrMore,
+            "+" => Occurrence::OneOrMore,
+            _ => return None,
+        };
+        // A name contains no whitespace, so the forms below are recognized
+        // with every whitespace character removed: `element( a )`.
+        let compact: String = item
+            .chars()
+            .filter(|&c| !whitespace::is_xml_whitespace(c))
+            .collect();
+        let sc = self.static_contexts.get(ctx);
+        // XPath 2.0 §2.1.1: the default element/type namespace "is used for
+        // any unprefixed QName appearing in a position where an element or
+        // type name is expected" — the `[xsl:]xpath-default-namespace`
+        // (§5.4.1); an unprefixed attribute name is in no namespace.
+        let expand = |name: &str, element: bool| -> Option<Option<(String, String)>> {
+            if name.is_empty() || name == "*" {
+                return Some(None);
+            }
+            let (prefix, local) = split_qname(name);
+            let uri = if !prefix.is_empty() {
+                sc.resolve_prefix(prefix)?
+            } else if element {
+                sc.xpath_default_namespace.clone()
+            } else {
+                String::new()
+            };
+            Some(Some((uri, local.to_string())))
+        };
+        // The argument of `form(…)`: one name, or nothing.
+        let argument = |form: &str| -> Option<String> {
+            compact
+                .strip_prefix(form)?
+                .strip_prefix('(')?
+                .strip_suffix(')')
+                .filter(|inner| !inner.contains([',', '(', ')']))
+                .map(str::to_string)
+        };
+        let item = match compact.as_str() {
+            "empty-sequence()" => {
+                return matches!(occurrence, Occurrence::One).then_some(NativeType {
+                    item: NativeItem::Empty,
+                    occurrence,
+                })
+            }
+            "item()" => NativeItem::AnyItem,
+            "node()" => NativeItem::AnyNode,
+            _ if !compact.contains('(') => match target {
+                Some(code) if code.is_atomic() || code == XmlTypeCode::AnyAtomicType => {
+                    NativeItem::Atomic(code)
+                }
+                _ => return None,
+            },
+            _ => {
+                if let Some(name) = argument("element") {
+                    NativeItem::Element(expand(&name, true)?)
+                } else {
+                    NativeItem::Attribute(expand(&argument("attribute")?, false)?)
+                }
+            }
+        };
+        Some(NativeType { item, occurrence })
     }
 
     /// Compiles a helper expression whose only variable is `$value`.
