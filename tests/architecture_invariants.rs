@@ -14,10 +14,10 @@
 
 mod common;
 
-use bumpalo::Bump;
 use pretty_assertions::assert_eq;
 use xsd_schema::namespace::NameTable;
 use xsd_schema::xpath::XPathExpr;
+use xslt2::Arena;
 
 use xslt2::{Compiler, TransformOptions, XsltFunctions};
 
@@ -53,7 +53,7 @@ fn run_sheet(body: &str) -> String {
             "urn:invariants:sheet.xsl",
         )
         .expect("compile");
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver);
@@ -143,7 +143,7 @@ fn two_runs_of_one_compiled_stylesheet_are_isolated() {
     let mut serials = Vec::new();
     for _ in 0..2 {
         // A fresh arena per run: a run's documents cannot outlive it.
-        let arena = Bump::new();
+        let arena = Arena::new();
         let run = compiled.transformation(&arena, TransformOptions::default());
         assert!(
             run.store().borrow().is_empty(),

@@ -136,7 +136,7 @@ use crate::model::Validation;
 use crate::names::{QName, XML_NS, XSD_NS};
 use crate::receiver::{
     kept_by_type, kept_of_attribute, kept_of_element, kept_of_value, xtte1550, Boundary,
-    CopyNamespaces, CopyValidation, Kept, Name, Nav, Receiver, ResultBuilder,
+    CopyNamespaces, CopyValidation, Kept, Name, Nav, Receiver, ResultBuilder, WholeStartTag,
 };
 use crate::whitespace;
 
@@ -2470,6 +2470,18 @@ impl<'t> Receiver<'t> for Validating<'_, 't> {
             }
         }
         self.out.end_document()
+    }
+
+    fn start_tag_names(&self) -> Option<&'t xsd_schema::namespace::NameTable> {
+        match self.set {
+            // The frames, the runs and the annotations work on the events.
+            Some(_) => None,
+            None => self.out.start_tag_names(),
+        }
+    }
+
+    fn start_tag(&mut self, tag: &WholeStartTag<'_, 't>) -> Result<(), XsltError> {
+        self.out.start_tag(tag)
     }
 
     fn validation_boundary(&mut self, boundary: Boundary) -> Result<(), XsltError> {

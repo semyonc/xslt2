@@ -13,8 +13,8 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltError, XsltFunctions};
 
@@ -70,7 +70,7 @@ fn run_files(files: &[(&str, &str)], main: &str, source: &str) -> Result<String,
             .with_resolver(Arc::new(mem))
             .compile_str(&main, "file:///regex/main.xsl")
             .map_err(|e: XsltError| Failure::Static(e.code))?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let run = compiled.transformation(&arena, TransformOptions::default());
         let outcome = run
             .transform_source("file:///regex/in.xml", &source)
@@ -1180,7 +1180,7 @@ fn run_here(
     let compiled = Compiler::new(&names, &functions)
         .compile_str(main, "file:///regex/main.xsl")
         .map_err(|e| (Phase::Static, e))?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let options = TransformOptions {
         stack_limit,
         ..Default::default()

@@ -593,7 +593,11 @@ impl XsltFunctions {
         }
     }
 
-    /// Which XSLT function a handle stands for, if it is one of ours.
+    /// Which XSLT function a handle stands for, if it is one of ours. Ours are
+    /// registered in the catalog, so their handles are custom ones
+    /// (`FunctionHandle::is_custom`): a built-in handle is never ours, which
+    /// `XsltEvaluator` relies on to call the engine's built-ins without asking
+    /// here.
     pub(crate) fn resolve(&self, handle: FunctionHandle) -> Option<XsltFn> {
         self.by_handle.get(&handle).copied()
     }
@@ -985,7 +989,7 @@ impl<N: xsd_schema::navigator::DomNavigator> xsd_schema::xpath::functions::Funct
             }
             XsltFn::ElementAvailable => {
                 let (uri, local) = expand()?;
-                Ok(XPathValue::boolean(element_available(&uri, local)))
+                Ok(XPathValue::boolean(element_available(uri, local)))
             }
             XsltFn::FunctionAvailable => {
                 let (uri, local) = expand()?;
@@ -1000,18 +1004,18 @@ impl<N: xsd_schema::navigator::DomNavigator> xsd_schema::xpath::functions::Funct
                 Ok(XPathValue::boolean(match arity {
                     None => (0..=MAX_ARITY).any(|arity| {
                         self.functions
-                            .is_available_in_use_when(&uri, local, arity, scope)
+                            .is_available_in_use_when(uri, local, arity, scope)
                     }),
                     Some(Some(arity)) => self
                         .functions
-                        .is_available_in_use_when(&uri, local, arity, scope),
+                        .is_available_in_use_when(uri, local, arity, scope),
                     Some(None) => false,
                 }))
             }
             XsltFn::TypeAvailable => {
                 let (uri, local) = expand()?;
                 Ok(XPathValue::boolean(
-                    self.type_scope().type_available(&uri, local),
+                    self.type_scope().type_available(uri, local),
                 ))
             }
             // \[Functions and Operators\] §15.5.4 `fn:doc`: if the argument is
@@ -1092,10 +1096,10 @@ pub struct NameScope<'a> {
     pub xpath_default_namespace: &'a str,
 }
 
-impl NameScope<'_> {
+impl<'a> NameScope<'a> {
     /// §5.1: a prefix is expanded "using the namespace declarations in effect on
     /// its defining element". The `xml` prefix is always bound.
-    fn resolve_prefix(&self, prefix: &str) -> Option<&str> {
+    fn resolve_prefix(&self, prefix: &str) -> Option<&'a str> {
         if prefix == crate::names::XML_PREFIX {
             return Some(crate::names::XML_NS);
         }
@@ -1153,26 +1157,24 @@ pub enum NameError {
 /// XML whitespace around the name is ignored. The error says which of the two
 /// failures §16.6.5 and §18 name it was; [`expand_name_argument`] turns it
 /// into the code of the function that was called.
-pub fn expand_available_name<'n>(
-    scope: &NameScope<'_>,
+pub fn expand_available_name<'s, 'n>(
+    scope: &NameScope<'s>,
     name: &'n str,
     unprefixed: Unprefixed,
-) -> Result<(String, &'n str), NameError> {
+) -> Result<(&'s str, &'n str), NameError> {
     let (prefix, local) =
         crate::names::lexical_qname(crate::whitespace::trim(name)).ok_or(NameError::NotAQName)?;
     if !prefix.is_empty() {
         return scope
             .resolve_prefix(prefix)
-            .map(|uri| (uri.to_string(), local))
+            .map(|uri| (uri, local))
             .ok_or(NameError::UnboundPrefix);
     }
     let uri = match unprefixed {
-        Unprefixed::NoNamespace => String::new(),
-        Unprefixed::DefaultElementNamespace => {
-            scope.resolve_prefix("").unwrap_or_default().to_string()
-        }
-        Unprefixed::FunctionNamespace => crate::names::FN_NS.to_string(),
-        Unprefixed::TypeNamespace => scope.xpath_default_namespace.to_string(),
+        Unprefixed::NoNamespace => "",
+        Unprefixed::DefaultElementNamespace => scope.resolve_prefix("").unwrap_or_default(),
+        Unprefixed::FunctionNamespace => crate::names::FN_NS,
+        Unprefixed::TypeNamespace => scope.xpath_default_namespace,
     };
     Ok((uri, local))
 }
@@ -1196,11 +1198,11 @@ pub fn expand_available_name<'n>(
 /// XTDE1400. The `use-when` evaluator and the run-time evaluator both call this,
 /// so a name cannot be an error on one path and `false` on the other; §3.12 does
 /// not exempt a `use-when` expression from the error.
-pub fn expand_name_argument<'n>(
-    scope: &NameScope<'_>,
+pub fn expand_name_argument<'s, 'n>(
+    scope: &NameScope<'s>,
     which: XsltFn,
     name: &'n str,
-) -> Result<(String, &'n str), crate::error::XsltError> {
+) -> Result<(&'s str, &'n str), crate::error::XsltError> {
     use crate::error::{codes, XsltError};
     let (unprefixed, code) = match which {
         XsltFn::SystemProperty => (Unprefixed::NoNamespace, codes::XTDE1390),
@@ -1583,6 +1585,32 @@ mod tests {
         // A built-in handle is not one of ours.
         let concat = functions.catalog().lookup(FN_NS, "concat", 2).unwrap();
         assert_eq!(functions.resolve(concat), None);
+    }
+
+    /// `XsltEvaluator` sends a call with a built-in handle straight to the
+    /// engine's built-ins, which is right only while no handle of ours is a
+    /// built-in one: every function of this set, at every arity it binds,
+    /// the stubs included, and every handle minted for stylesheet functions.
+    #[test]
+    fn every_handle_of_ours_is_a_custom_one() {
+        let functions = XsltFunctions::new();
+        assert!(!functions.by_handle.is_empty());
+        for handle in functions.by_handle.keys().chain(&functions.stubs) {
+            assert!(handle.is_custom(), "{handle:?}");
+        }
+        for ((local, arity), which) in &functions.names {
+            let handle = functions
+                .catalog()
+                .lookup(FN_NS, local, *arity)
+                .unwrap_or_else(|| panic!("fn:{local}#{arity} is registered"));
+            assert!(handle.is_custom(), "fn:{local}#{arity}");
+            assert_eq!(
+                functions.resolve(handle),
+                Some(*which),
+                "fn:{local}#{arity}"
+            );
+        }
+        assert!(functions.mint_handles(3).iter().all(|h| h.is_custom()));
     }
 
     #[test]

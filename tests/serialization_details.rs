@@ -23,7 +23,7 @@ fn run_on(stylesheet: &str, source: &str) -> Result<String, XsltError> {
     let functions = XsltFunctions::new();
     let compiled =
         Compiler::new(&names, &functions).compile_str(stylesheet, "file:///r/main.xsl")?;
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source("file:///r/in.xml", source)?;
@@ -364,7 +364,7 @@ fn primary_serialization_params_apply_the_1_0_rule() {
         let compiled = Compiler::new(&names, &functions)
             .compile_str(&stylesheet, "file:///r/main.xsl")
             .unwrap();
-        let arena = bumpalo::Bump::new();
+        let arena = xslt2::Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///r/in.xml", "<doc/>")

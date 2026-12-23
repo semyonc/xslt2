@@ -60,7 +60,7 @@ fn the_debug_output_identifies_without_dumping_trees() {
     );
     assert!(!options_debug.contains("stack_size"), "{options_debug}");
 
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let run = sheet
         .transformation(&arena, options)
         .with_message_sink(Box::new(|_| {}));

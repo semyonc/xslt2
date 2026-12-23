@@ -11,8 +11,8 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::collation::HTML_ASCII_CASE_INSENSITIVE_URI;
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltError, XsltFunctions};
@@ -54,7 +54,7 @@ fn run_full(files: &[(&str, &str)], main: &str, source: &str) -> Result<String, 
         let compiled = Compiler::new(&names, &functions)
             .with_resolver(Arc::clone(&resolver))
             .compile_str(&main, "file:///keys/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .with_resolver(resolver)
@@ -741,7 +741,7 @@ fn run_with_messages(main: &str, source: &str) -> Result<(String, Vec<String>), 
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///keys/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///keys/in.xml", &source)?;
@@ -917,7 +917,9 @@ fn values_without_a_timezone_match_exactly_as_eq_says() {
 
 /// durations compare by (months, seconds) whatever their type and
 /// spelling; QNames by namespace URI and local name, not prefix; binary
-/// values by their octets, never across the two binary types.
+/// values by their octets, never across the two binary types; a `xs:gDay`
+/// without a timezone by its starting instant in the implicit timezone, UTC by
+/// default, so `---05` and `---05Z` are one key value.
 #[test]
 fn typed_values_are_hashed_on_what_eq_compares() {
     let main = sheet(
@@ -935,7 +937,7 @@ fn typed_values_are_hashed_on_what_eq_compares() {
     </doc>"#;
     assert_eq!(
         out(&main, source),
-        "<out>e1|e2|e3|e4|e1 e2|e1 e2|0|e1 e4</out>"
+        "<out>e1|e2|e3|e4|e1 e2|e1 e2|0|e1 e2 e4</out>"
     );
 }
 
@@ -1095,7 +1097,7 @@ fn a_host_collation_without_a_sort_key_still_compares_by_the_collation() {
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///keys/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///keys/in.xml", ITEMS)?;
@@ -1152,7 +1154,7 @@ fn run_on_thread(
             let names = NameTable::new();
             let compiled =
                 Compiler::new(&names, &functions).compile_str(&main, "file:///keys/main.xsl")?;
-            let arena = Bump::new();
+            let arena = Arena::new();
             let outcome = compiled
                 .transformation(&arena, options)
                 .transform_source("file:///keys/in.xml", &source)?;
@@ -1172,7 +1174,7 @@ fn run_on_large(stack: usize, main: &str, source: &str) -> Result<String, XsltEr
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///keys/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///keys/in.xml", &source)?;
@@ -1632,5 +1634,116 @@ fn xpath_comments_are_allowed_wherever_a_pattern_allows_whitespace() {
             r#"<xsl:template match="{pattern}"/><xsl:template match="/"><out/></xsl:template>"#
         ));
         assert_eq!(code_of(&main, ITEMS), "XTSE0340", "{pattern}");
+    }
+}
+
+// ── The lookup: one value, several, and values of mixed types ───────────────
+
+/// §16.3.2: "The result of the function is a sequence of nodes, in document order and with
+/// duplicates removed" — also when the key specifier gives one node the same value twice, and
+/// when two requested values select the same node.
+#[test]
+fn a_node_is_returned_once_however_many_values_select_it() {
+    let main = sheet(
+        r#"<xsl:key name="twice" match="item" use="@code, @code, string(@code)"/>
+           <xsl:key name="tokens" match="item" use="tokenize(@code, ' ')"/>
+           <xsl:template match="/"><out><xsl:value-of select="key('twice', 'a')/@id"/>|<xsl:value-of select="count(key('twice', 'a'))"/>|<xsl:value-of select="key('twice', ('a', 'a'))/@id"/>|<xsl:value-of select="key('tokens', ('c', 'b'))/@id"/>|<xsl:value-of select="key('tokens', ('b', 'c', 'b'))/@id"/>|<xsl:value-of select="key('twice', //item/@code)/@id"/></out></xsl:template>"#,
+    );
+    assert_eq!(
+        out(&main, ITEMS),
+        "<out>i1 i3|2|i1 i3|i2 i4|i2 i4|i1 i2 i3 i4</out>"
+    );
+}
+
+/// §16.3.2 compares by `eq`: a requested `xs:string`, `xs:untypedAtomic` (an attribute node of an
+/// untyped document, or a value) or `xs:anyURI` (promoted to `xs:string`, XPath 2.0 §B.1) value
+/// equals an untyped key value of the same characters; a number equals none of them.
+#[test]
+fn string_like_values_of_every_kind_find_each_other() {
+    let main = sheet(
+        r#"<xsl:key name="k" match="item" use="@code"/>
+           <xsl:key name="uri" match="item" use="xs:anyURI(@code)"/>
+           <xsl:key name="str" match="item" use="string(@code)"/>
+           <xsl:template match="/"><out><xsl:variable name="doc" select="/"/><xsl:for-each select="'a', xs:untypedAtomic('a'), xs:anyURI('a'), //item[@id='i3']/@code"><xsl:value-of select="key('k', ., $doc)/@id"/>,<xsl:value-of select="key('uri', ., $doc)/@id"/>,<xsl:value-of select="key('str', ., $doc)/@id"/>;</xsl:for-each>|<xsl:value-of select="count(key('k', 5)), count(key('k', xs:untypedAtomic('A'))), count(key('k', 'a '))"/>|<xsl:value-of select="key('k', //item[@id='i4']/@code)/@id"/></out></xsl:template>"#,
+    );
+    assert_eq!(
+        out(&main, ITEMS),
+        "<out>i1 i3,i1 i3,i1 i3;i1 i3,i1 i3,i1 i3;i1 i3,i1 i3,i1 i3;i1 i3,i1 i3,i1 i3;|0 0 0|i4</out>"
+    );
+}
+
+/// Values of mixed types under one key: each requested value finds only the key values it is
+/// `eq` to — numbers of any numeric type by value, dates with and without a timezone at the
+/// implicit timezone (UTC), `xs:QName` by namespace URI and local name — and a value of another
+/// type is not equal and raises no error.
+#[test]
+fn key_values_of_mixed_types_compare_by_eq() {
+    let main = sheet(
+        r#"<xsl:key name="m" match="e" use="if (@t = 'n') then xs:decimal(@v) else if (@t = 'd') then xs:date(@v) else if (@t = 'q') then QName('urn:q', @v) else string(@v)"/>
+           <xsl:template match="/"><out><xsl:value-of select="key('m', 2)/@id"/>|<xsl:value-of select="key('m', 2.0e0)/@id"/>|<xsl:value-of select="key('m', '2')/@id"/>|<xsl:value-of select="key('m', xs:date('2001-01-01'))/@id"/>|<xsl:value-of select="key('m', xs:date('2001-01-01Z'))/@id"/>|<xsl:value-of select="key('m', QName('urn:q', 'p:a'))/@id"/>|<xsl:value-of select="key('m', (2, 'a', xs:date('2001-01-01Z')))/@id"/>|<xsl:value-of select="count(key('m', true()))"/></out></xsl:template>"#,
+    );
+    let source = r#"<doc><e id="e1" t="n" v="2"/><e id="e2" t="s" v="2"/><e id="e3" t="d" v="2001-01-01"/><e id="e4" t="d" v="2001-01-01Z"/><e id="e5" t="q" v="a"/><e id="e6" t="s" v="a"/></doc>"#;
+    assert_eq!(
+        out(&main, source),
+        "<out>e1|e1|e2|e3 e4|e3 e4|e5|e1 e3 e4 e6|0</out>"
+    );
+}
+
+/// One requested value with the third argument: the nodes of the subtree only (§16.3.2), for a
+/// value given as a string and as an attribute node.
+#[test]
+fn one_value_with_a_subtree() {
+    let main = sheet(
+        r#"<xsl:key name="k" match="item" use="@code"/>
+           <xsl:template match="/"><out><xsl:value-of select="key('k', 'b', /doc/group)/@id"/>|<xsl:value-of select="key('k', //item[@id='i1']/@code, //item[@id='i3'])/@id"/>|<xsl:value-of select="count(key('k', 'a', /doc/group))"/></out></xsl:template>"#,
+    );
+    let source = r#"<doc><item id="i1" code="a"/><item id="i2" code="b"/><item id="i3" code="a"/><group><item id="i4" code="b"/></group></doc>"#;
+    assert_eq!(out(&main, source), "<out>i4|i3|0</out>");
+}
+
+/// §16.3.1's collation decides string equality for a requested node's value as for a requested
+/// string.
+#[test]
+fn a_requested_node_compares_under_the_key_collation() {
+    let main = sheet(&format!(
+        r#"<xsl:key name="k" match="item" use="@code" collation="{HTML_ASCII_CASE_INSENSITIVE_URI}"/>
+           <xsl:template match="/"><out><xsl:value-of select="key('k', /doc/@want)/@id"/>|<xsl:value-of select="key('k', (/doc/@want, 'B'))/@id"/></out></xsl:template>"#
+    ));
+    let source = r#"<doc want="A"><item id="i1" code="a"/><item id="i2" code="b"/><item id="i3" code="a"/></doc>"#;
+    assert_eq!(out(&main, source), "<out>i1 i3|i1 i2 i3</out>");
+}
+
+/// §16.3.2: "The value of the argument must be a lexical QName, which is expanded as described in
+/// 5.1 Qualified Names" — the name may be given as `xs:untypedAtomic`, `xs:anyURI` or a node
+/// (atomized and converted to `xs:string`), with surrounding whitespace, or prefixed with any
+/// prefix bound to the key's namespace; an unbound prefix or an unknown name is XTDE1260.
+#[test]
+fn the_key_name_may_come_in_any_string_form() {
+    let main = format!(
+        r#"<xsl:stylesheet version="2.0" xmlns:xsl="{NS}" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="urn:p" xmlns:q="urn:p" exclude-result-prefixes="xs p q">
+             <xsl:key name="k" match="item" use="@code"/>
+             <xsl:key name="p:k" match="item" use="@n"/>
+             <xsl:template match="/"><out><xsl:value-of select="key(xs:untypedAtomic('k'), 'a')/@id"/>|<xsl:value-of select="key(xs:anyURI('k'), 'a')/@id"/>|<xsl:value-of select="key(/doc/@kn, 'a')/@id"/>|<xsl:value-of select="key(' k ', 'a')/@id"/>|<xsl:value-of select="key('q:k', '7')/@id"/>|<xsl:value-of select="key(concat('p', ':k'), '7')/@id"/></out></xsl:template>
+           </xsl:stylesheet>"#
+    );
+    let source =
+        r#"<doc kn="k"><item id="i1" code="a" n="5"/><item id="i3" code="a" n="7"/></doc>"#;
+    assert_eq!(
+        out(&main, source),
+        "<out>i1 i3|i1 i3|i1 i3|i1 i3|i3|i3</out>"
+    );
+    for call in [
+        "key('r:k', 'a')",
+        "key('p:nokey', 'a')",
+        "key('K', 'a')",
+        "key('k:', 'a')",
+    ] {
+        let main = format!(
+            r#"<xsl:stylesheet version="2.0" xmlns:xsl="{NS}" xmlns:p="urn:p" exclude-result-prefixes="p">
+                 <xsl:key name="k" match="item" use="@code"/>
+                 <xsl:template match="/"><out><xsl:value-of select="{call}"/></out></xsl:template>
+               </xsl:stylesheet>"#
+        );
+        assert_eq!(code_of(&main, source), "XTDE1260", "{call}");
     }
 }

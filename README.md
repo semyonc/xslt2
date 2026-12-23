@@ -4,18 +4,18 @@
 runs them over XML documents, and serializes the results with the `xml`, `xhtml`, `html` and `text` output methods.
 It is built on [**xsd-schema**](https://github.com/semyonc/xsd-schema), an XML Schema 1.0 / 1.1 validator with an
 XPath 2.0 engine, which supplies the XPath evaluation, the data model and the validation. xsd-schema passes 39,461 of
-the 39,510 W3C XSD 1.0 tests, 2,313 of 2,319 XSD 1.1 tests and all 8,047 XQTS XPath 2.0 tests.
+the 39,510 W3C XSD 1.0 tests, 2,314 of 2,319 XSD 1.1 tests and all 8,047 XQTS XPath 2.0 tests.
 
 ## Install
 
 ```toml
 [dependencies]
-xslt2 = "0.1"
+xslt2 = "0.2"
 ```
 
 `xslt2` re-exports the crates its API uses — [`xsd-schema`](https://crates.io/crates/xsd-schema) as
 `xslt2::xsd_schema` and `bumpalo` as `xslt2::bumpalo` — so it is the only dependency you need, and the versions always
-match. The minimum supported Rust version is 1.85. The API documentation, with more examples, is on
+match. The minimum supported Rust version is 1.88. The API documentation, with more examples, is on
 [docs.rs](https://docs.rs/xslt2).
 
 ## Documentation
@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "urn:example:sheet", // the stylesheet's base URI
     )?;
 
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let run = sheet.transformation(&arena, TransformOptions::default());
     let outcome = run.transform_source(
         "urn:example:order",
@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let functions = XsltFunctions::new();
     let sheet = Compiler::new(&names, &functions).compile_file(Path::new("report.xsl"))?;
 
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         // The base output URI: `xsl:result-document href="…"` resolves against it.
         base_output_uri: Some("file:///data/out/".into()),
@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build()?;                                              // XTSE0220 for an invalid schema
     let sheet = Compiler::schema_aware(&context, &functions).compile_file(Path::new("report.xsl"))?;
 
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         source_validation: SourceValidation::Strict, // also for doc() and document()
         ..Default::default()
@@ -190,9 +190,9 @@ passed over, and every location that cannot be read, is reported in `SchemaConte
 
 ## Cargo features
 
-`icu-collation` (off by default) adds ICU4X 1.5's `icu_collator` with its compiled CLDR data, and with it the UCA
+`icu-collation` (off by default) adds ICU4X 2.4's `icu_collator` with its compiled CLDR data, and with it the UCA
 collations of F&O 3.1 §5.3.3 (`http://www.w3.org/2013/collation/UCA?lang=…;strength=…` and the other parameters
-ICU4X 1.5 supports: all but `reorder`; `-u-` collation keywords in `lang` too) and locale-tailored `xsl:sort lang` /
+ICU4X 2.4 supports: all but `reorder`; `-u-` collation keywords in `lang` too) and locale-tailored `xsl:sort lang` /
 `case-order`. A parameter a UCA URI leaves out takes the language's CLDR default (`UCA?lang=th` ignores spaces and
 punctuation, `UCA?lang=fr-CA` compares accents backwards, `UCA?lang=da` sorts upper case first). Under a UCA collation
 `contains()` and the other substring functions match collation-equal substrings cut at character boundaries, and give
@@ -236,7 +236,7 @@ unifies features across a build, so if any crate in a build enables `icu-collati
   set `TransformOptions::stack_limit` for a thread whose stack you know.
 - **The `unicode-90` test-set** is left out of the figures below: it checks regular-expression character classes
   against every code point and runs for about 25 minutes, and its cases compare Unicode 9.0 data with the regex
-  engine's Unicode 15.1 tables, the same version difference that excludes the `regex-classes` cases.
+  engine's Unicode 18.0 tables, the same version difference that excludes the `regex-classes` cases.
 
 ## Conformance
 
@@ -248,29 +248,29 @@ test-set left out (`--skip unicode-90`):
 | | basic | basic, `icu-collation` | schema-aware | schema-aware, XML Schema 1.1 |
 |---|---:|---:|---:|---:|
 | XSLT 2.0-applicable | 6,619 | 6,619 | 6,619 | 6,619 |
-| excluded (documented) | 64 | 64 | 76 | 76 |
+| excluded (documented) | 65 | 65 | 77 | 77 |
 | not run (a dependency not satisfied) | 763 | 763 | 200 | 201 |
-| runnable | 5,792 | 5,792 | 6,343 | 6,342 |
-| pass | **5,762** | **5,764** | **6,313** | **6,312** |
-| fail | 25 | 25 | 25 | 25 |
+| runnable | 5,791 | 5,791 | 6,342 | 6,341 |
+| pass | **5,769** | **5,771** | **6,320** | **6,319** |
+| fail | 17 | 17 | 17 | 17 |
 | wrongError | 0 | 0 | 0 | 0 |
 | harnessError | 3 | 3 | 3 | 3 |
 | notImplemented (`XSLT2-NOTIMPL`) | 2 | 0 | 2 | 2 |
-| pass rate (pass / runnable) | 99.48% | 99.52% | 99.53% | 99.53% |
-| headline (basic profile, non-regex) | 4,287 / 4,313 = 99.40% | 4,289 / 4,313 = 99.44% | 4,271 / 4,297 = 99.39% | 4,271 / 4,297 = 99.39% |
+| pass rate (pass / runnable) | 99.62% | 99.65% | 99.65% | 99.65% |
+| headline (basic profile, non-regex) | 4,294 / 4,312 = 99.58% | 4,296 / 4,312 = 99.63% | 4,278 / 4,296 = 99.58% | 4,278 / 4,296 = 99.58% |
 | cases that need a schema-aware processor | — | — | 567 / 567 | 569 / 569 |
 
 - **Headline**: the runnable cases that need no optional feature (no schema-awareness, backwards compatibility or
   serialization), outside the regular-expression and Unicode test-sets (`regex`, `regex-classes`, `regex-syntax`,
   `regex-syntax-xslt20`), which exercise the regex engine more than XSLT.
-- The 25 failures and the 3 harness errors are the same cases in all four runs.
-  [Conformance](https://github.com/semyonc/xslt2/blob/main/doc/CONFORMANCE.md) gives the reason for each: 8 are a
-  known bug (zero-length text nodes in a typed variable or a function result are lost), 14 need DTD processing that
-  their catalog entries do not declare, 1 needs `collection()`, 1 German number words, 1 a resource on the web, and
-  the 3 harness errors start the transformation at a node inside the source document, where the public API starts
-  only at a document node. The 2 notImplemented cases use a UCA collation, which needs `icu-collation`.
+- The 17 failures and the 3 harness errors are the same cases in all four runs.
+  [Conformance](https://github.com/semyonc/xslt2/blob/main/doc/CONFORMANCE.md) gives the reason for each: 14 need DTD
+  processing that their catalog entries do not declare, 1 needs `collection()`, 1 German number words, 1 a resource on
+  the web, and the 3 harness errors start the transformation at a node inside the source document, where the public
+  API starts only at a document node. The 2 notImplemented cases use a UCA collation, which needs `icu-collation`.
 - **Excluded**: cases whose expected result is wrong for a conformant XSLT 2.0 processor (XSLT 3.0 syntax or
-  behaviour in a 2.0 stylesheet, results that §4.2, §4.4, §5.7.3 or §6.6 rule out), or pins a choice the specification
+  behaviour in a 2.0 stylesheet, results that §4.2, §4.4, §5.7.3 or §6.6 rule out, one result that was right only
+  until a date that has passed), or pins a choice the specification
   leaves to the implementation, including 32 regular-expression cases that pin an older Unicode version. Every entry
   of `EXCLUDED` in [`tests/xslts/filter.rs`](https://github.com/semyonc/xslt2/blob/main/tests/xslts/filter.rs) quotes the text that makes it so; the schema-aware runs add 12 schema-aware
   cases. [Conformance](https://github.com/semyonc/xslt2/blob/main/doc/CONFORMANCE.md#excluded-cases) groups them.

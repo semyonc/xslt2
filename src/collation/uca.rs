@@ -1,4 +1,4 @@
-//! The UCA collations of F&O 3.1 §5.3.3 on ICU4X 1.5 (`icu_collator`, compiled
+//! The UCA collations of F&O 3.1 §5.3.3 on ICU4X 2.4 (`icu_collator`, compiled
 //! CLDR data) — the `icu-collation` Cargo feature.
 //!
 //! > \[F&O 3.1 §5.3.3\] This family of URIs use the scheme and path
@@ -14,20 +14,20 @@
 //!
 //! # Parameters
 //!
-//! | keyword | values honoured | ICU4X 1.5 |
+//! | keyword | values honoured | ICU4X 2.4 |
 //! |---|---|---|
 //! | `fallback` | `yes`, `no` | — (decides what an unsupported parameter does) |
 //! | `lang` | an `xs:language` that ICU4X parses as a BCP 47 tag, with the `-u-` collation keywords below | the locale of the tailoring |
-//! | `version` | a UCA version up to [`UCA_VERSION`] (15.1.0) | the data's UCA version is fixed |
+//! | `version` | a UCA version up to [`UCA_VERSION`] (18.0.0) | the data's UCA version is fixed |
 //! | `strength` | `primary` … `identical`, `1` … `5` | `Strength` |
 //! | `maxVariable` | `space`, `punct`, `symbol`, `currency` | `MaxVariable` |
 //! | `alternate` | `non-ignorable`, `shifted`, `blanked` (see below) | `AlternateHandling` |
-//! | `backwards` | `yes`, `no` | `BackwardSecondLevel` |
+//! | `backwards` | `yes`, `no` | the backward-second-level bit of the collation metadata (see below) |
 //! | `normalization` | `yes`, `no` | always normalizes (see below) |
 //! | `caseLevel` | `yes`, `no` | `CaseLevel` |
-//! | `caseFirst` | `upper`, `lower` | `CaseFirst` |
-//! | `numeric` | `yes`, `no` | `Numeric` |
-//! | `reorder` | none | "Reordering … currently cannot be set via the API" |
+//! | `caseFirst` | `upper`, `lower` | `CollatorPreferences::case_first` |
+//! | `numeric` | `yes`, `no` | `CollatorPreferences::numeric_ordering` |
+//! | `reorder` | none | "Reordering (BCP47 `kr`) currently cannot be set via the API" |
 //!
 //! > If two query parameters use the same keyword then the last one wins. If a
 //! > query parameter uses a keyword or value which is not defined in this
@@ -61,19 +61,21 @@
 //! Variable collation elements and any subsequent ignorable collation elements
 //! are reset so that all weights (except for the identical level) are zero.
 //! This is equivalent to the Shifted option used with strength=tertiary."
-//! ICU4X 1.5 has no blanked mode, so `blanked` is `shifted` with the strength
-//! lowered to tertiary at most — exact for strengths 1 to 4 (blanked has no
-//! quaternary level to compare). With `strength=identical` the identical level
-//! that blanked keeps has no ICU4X equivalent after `shifted`: that
-//! combination is approximated by tertiary strength, or refused with
-//! `fallback=no`.
+//! ICU4X 2.4 has no blanked mode ("`AlternateHandling::ShiftTrimmed` and
+//! `AlternateHandling::Blanked` are unimplemented"), so `blanked` is `shifted`
+//! with the strength lowered to tertiary at most — exact for strengths 1 to 4
+//! (blanked has no quaternary level to compare). With `strength=identical` the
+//! identical level that blanked keeps has no ICU4X equivalent after
+//! `shifted`: that combination is approximated by tertiary strength, or
+//! refused with `fallback=no`.
 //!
 //! **`version`.** "The version number of the UCA to be used." The compiled data
-//! is ICU 75's (UCA 15.1.0, see [`UCA_VERSION`]). A version up to that one is
-//! answered with the 15.1.0 tables (the same choice Saxon documents: "Requests
-//! for versions less than or equal to the current supported version are
-//! processed with the current version"); a later version, or a value that is
-//! not a dotted version number, is an unrecognized value.
+//! is generated from Unicode 18.0.0 and CLDR 49 (UCA 18.0.0, see
+//! [`UCA_VERSION`]). A version up to that one is answered with the 18.0.0
+//! tables (the same choice Saxon documents: "Requests for versions less than
+//! or equal to the current supported version are processed with the current
+//! version"); a later version, or a value that is not a dotted version
+//! number, is an unrecognized value.
 //!
 //! `normalization` is honoured both ways because ICU4X always normalizes its
 //! input ("Normalization is always enabled and cannot be turned off"):
@@ -81,16 +83,31 @@
 //! already in FCD form, with the same result, so normalizing is a conforming
 //! answer to either value.
 //!
-//! **Unicode extensions in `lang`** (UTS #35 collation keywords). ICU4X 1.5
-//! reads only `-u-co-` (the collation type) from the locale; this module reads
-//! the others itself: `kf` (caseFirst: `upper`, `lower`, `false`), `kn`
-//! (numeric), `ks` (strength: `level1` … `level4`, `identic`), `ka` (alternate:
-//! `noignore`, `shifted`), `kb` (backwards), `kc` (caseLevel), `kv`
-//! (maxVariable) and `kk` (normalization, see above). An explicit URI parameter
-//! wins over the same setting in `lang` — the precedence of ICU and ECMA-402
-//! (`new Intl.Collator("en-u-kf-upper", {caseFirst: "lower"})` resolves to
-//! `lower`): a parameter is an explicit setting, the keyword part of a
-//! language's description. A `co` type the data does not have for the
+//! **`backwards`.** "Backward second level (BCP47 `kb`) cannot be set via the
+//! API and is implied by the locale of the collation (in practice only `fr-CA`
+//! turns it on and it's off otherwise)" (`icu_collator` 2.4, `CollatorOptions`
+//! docs). The comparison itself supports it: the setting is a bit of the
+//! locale's `CollationMetadata`, which ICU4X merges into the options it
+//! compares with, and the comparison reads nothing else to compare the
+//! secondary level backwards. So the collator is built from the compiled data
+//! through a provider of this module (`Recorder`) that hands ICU4X every
+//! piece of data unchanged except that bit, set for `backwards=yes` and cleared
+//! for `backwards=no` — the same collator a locale whose data says so gets.
+//! Both values are honoured exactly, for every language.
+//!
+//! **Unicode extensions in `lang`** (UTS #35 collation keywords). ICU4X 2.4
+//! reads `-u-co-` (the collation type), `-u-kf-` and `-u-kn-` from a locale
+//! (`CollatorPreferences`); this module reads the collation keywords itself and
+//! hands ICU4X the language identifier with its `-u-co-` type, and the case
+//! order and numeric setting as preferences: `kf` (caseFirst: `upper`, `lower`,
+//! `false`), `kn` (numeric), `ks` (strength: `level1` … `level4`, `identic`),
+//! `ka` (alternate: `noignore`, `shifted`), `kb` (backwards), `kc`
+//! (caseLevel), `kv` (maxVariable) and `kk` (normalization, see above). An
+//! explicit URI parameter wins over the same setting in `lang` — the
+//! precedence of ICU and ECMA-402 (`new Intl.Collator("en-u-kf-upper",
+//! {caseFirst: "lower"})` resolves to `lower`): a parameter is an explicit
+//! setting, the keyword part of a language's description. A `co` type the data
+//! does not have for the
 //! language (`de-u-co-bogus`, `en-u-co-phonebk`), the keywords ICU4X cannot
 //! set (`kr`, `kh`, `vt`), an invalid keyword value, `-u-` attributes and the
 //! other extensions (`-t-`, `-x-`, …) are unsupported: ignored, or with
@@ -119,11 +136,13 @@
 //!
 //! # Substring matching
 //!
-//! ICU4X 1.5 offers `Collator::compare` and nothing else: its collation
-//! elements are private and "neither ECMA-402 nor ICU4X provides prefix
-//! matching or substring matching API surface" (`icu_collator` 1.5,
-//! `CollatorOptions` docs). The five substring functions are therefore
-//! answered with `compare` alone, by testing substrings of `$arg1` cut at
+//! ICU4X 2.4 compares strings and writes sort keys, but its collation elements
+//! are private and "neither ECMA-402 nor ICU4X provides prefix matching or
+//! substring matching API surface" (`icu_collator` 2.4, `CollatorOptions`
+//! docs) — and a sort key, which lays out its levels one after the other, does
+//! not show where a substring's collation elements are either. The five
+//! substring functions are therefore answered with `compare` alone, by
+//! testing substrings of `$arg1` cut at
 //! **character** (code point) boundaries for collation-equality with `$arg2`
 //! — UTS #10 DS2: "The pattern string P has a match at Q\[s,e\] according to
 //! collation C if C generates the same sort key for P as for Q\[s,e\]", with
@@ -143,7 +162,8 @@
 //!   ignorable) "returns "abc--"", and `substring-after` of the same "-fghi".
 //!
 //! Comparing every candidate would be cubic (*n*(*n* + 1)/2 candidates, each
-//! comparison reading up to the shared prefix): 21.5 s for 2,000 characters.
+//! comparison reading up to the shared prefix): 21.5 s for 2,000 characters
+//! with ICU4X 1.5.
 //! `compare`'s answer alone cannot tell whether a longer candidate may still
 //! match — a contraction or canonical reordering can turn an unequal
 //! candidate into an equal one — so the search (`search.rs`) reads the
@@ -178,41 +198,53 @@
 //!
 //! # Sort keys
 //!
-//! ICU4X 1.5 has no sort keys either, so `=`, `distinct-values()` and
-//! `index-of()` compare strings under a UCA collation pairwise (upstream), and
-//! `xsl:key` and `group-by` keep them in an index ordered by `compare`
-//! (`runtime/keys.rs`): O(log n) comparisons per lookup.
+//! ICU4X 2.4 can write sort keys (`CollatorBorrowed::write_sort_key_to`, whose
+//! sink trait is still marked unstable), but this processor does not use them:
+//! `=`, `distinct-values()` and `index-of()` compare strings under a UCA
+//! collation pairwise (upstream), and `xsl:key` and `group-by` keep them in an
+//! index ordered by `compare` (`runtime/keys.rs`): O(log n) comparisons per
+//! lookup.
 
 use std::cell::{OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
-use std::str::FromStr;
 
+use icu_collator::options::{AlternateHandling, CaseLevel, CollatorOptions, MaxVariable, Strength};
+use icu_collator::preferences::{CollationCaseFirst, CollationNumericOrdering};
 use icu_collator::provider::{
-    Baked, CollationDataV1Marker, CollationDiacriticsV1Marker, CollationMetadataV1Marker,
-    CollationReorderingV1Marker,
+    Baked, CollationData, CollationDiacritics, CollationDiacriticsV1, CollationJamo,
+    CollationJamoV1, CollationMetadata, CollationMetadataV1, CollationReorderingV1,
+    CollationRootV1, CollationSpecialPrimariesV1, CollationTailoringV1,
 };
-use icu_collator::{
-    AlternateHandling, BackwardSecondLevel, CaseFirst, CaseLevel, Collator, CollatorOptions,
-    MaxVariable, Numeric, Strength,
+use icu_collator::{Collator, CollatorPreferences};
+use icu_locale_core::extensions::unicode::{key, Value};
+use icu_locale_core::Locale;
+use icu_normalizer::provider::{
+    Baked as NormalizerBaked, NormalizerNfdDataV1, NormalizerNfdTablesV1,
 };
-use icu_locid::extensions::unicode::{key, Key};
-use icu_locid::Locale;
-use icu_provider::{DataLocale, DataProvider, DataRequest, KeyedDataMarker};
+use icu_provider::{
+    DataError, DataIdentifierBorrowed, DataLocale, DataMarker, DataMarkerAttributes, DataPayload,
+    DataProvider, DataRequest, DataRequestMetadata, DataResponse, DataResponseMetadata,
+};
 
 use super::{CaseOrder, CaseOrderCollation, Collation, UCA_COLLATION_PREFIX};
 
 mod search;
 
-/// The UCA version of the compiled collation data: `icu_collator_data` 1.5.1
-/// is generated from the ICU 75 export (`[package.metadata.sources.icuexport]
-/// tagged = "icu4x/2024-05-16/75.x"`), and ICU 75 implements Unicode and the
-/// UCA 15.1. The unit test `the_data_is_uca_15_1` checks it on the data itself:
-/// a CJK Extension I ideograph (new in 15.1) has its implicit weight, a
-/// Unicode 16.0 letter does not.
-const UCA_VERSION: [u32; 3] = [15, 1, 0];
+/// The UCA version of the compiled collation data: `icu_collator_data` 2.4.0
+/// "was generated with CLDR version 49.0.0, Unicode version 18.0.0"
+/// (its README; `[package.metadata.sources.unicode] tagged = "18.0.0"`), and
+/// the UCA is versioned with Unicode. The unit test `the_data_is_uca_18_0`
+/// checks it on the data itself: a Latin letter and a Seal character new in
+/// Unicode 18.0 have their own weights, and a code point still unassigned in
+/// 18.0 has the implicit weight of an unassigned one.
+const UCA_VERSION: [u32; 3] = [18, 0, 0];
+
+/// `CollationMetadata` bit: compare the secondary level backwards
+/// (`icu_collator` 2.4 `provider.rs`, `BACWARD_SECOND_LEVEL_MASK` — sic).
+const METADATA_BACKWARDS: u32 = 1 << 7;
 
 /// `strength`: "primary | secondary | tertiary | quaternary | identical, or
 /// 1|2|3|4|5 as synonyms".
@@ -295,9 +327,13 @@ struct Tailoring {
 }
 
 impl Tailoring {
+    /// The collator options of the tailoring: strength, variable weighting
+    /// and case level. ICU4X 2.4 takes case order and numeric ordering as
+    /// preferences ([`preferences`](Self::preferences)), and `backwards`
+    /// through the data ([`Recorder`]).
     fn options(&self) -> CollatorOptions {
         let settings = &self.settings;
-        let mut options = CollatorOptions::new();
+        let mut options = CollatorOptions::default();
         options.strength = settings.strength.map(|level| match level {
             Level::Primary => Strength::Primary,
             Level::Secondary => Strength::Secondary,
@@ -318,34 +354,37 @@ impl Tailoring {
                 AlternateHandling::NonIgnorable
             }
         });
-        options.backward_second_level = settings.backwards.map(|on| {
-            if on {
-                BackwardSecondLevel::On
-            } else {
-                BackwardSecondLevel::Off
-            }
-        });
         options.case_level =
             settings
                 .case_level
                 .map(|on| if on { CaseLevel::On } else { CaseLevel::Off });
-        options.case_first = settings.case_first.map(|order| match order {
-            CaseFirstSetting::Upper => CaseFirst::UpperFirst,
-            CaseFirstSetting::Lower => CaseFirst::LowerFirst,
-            CaseFirstSetting::Off => CaseFirst::Off,
-        });
-        options.numeric = settings
-            .numeric
-            .map(|on| if on { Numeric::On } else { Numeric::Off });
         options
     }
 
-    /// The ICU4X locale of the tailoring: the root collation without one.
-    fn locale(&self) -> DataLocale {
-        self.locale
+    /// The collator preferences of the tailoring: its locale (the root
+    /// collation without one) with the `-u-co-` type it carries, and the case
+    /// order and numeric ordering it asks for — these replace whatever a
+    /// locale says, as the URI's settings already merge `lang`'s keywords.
+    fn preferences(&self) -> CollatorPreferences {
+        let mut preferences = self
+            .locale
             .as_deref()
-            .and_then(|tag| DataLocale::from_str(tag).ok())
-            .unwrap_or_default()
+            .and_then(|tag| Locale::try_from_str(tag).ok())
+            .map(|locale| CollatorPreferences::from(&locale))
+            .unwrap_or_default();
+        preferences.case_first = self.settings.case_first.map(|order| match order {
+            CaseFirstSetting::Upper => CollationCaseFirst::Upper,
+            CaseFirstSetting::Lower => CollationCaseFirst::Lower,
+            CaseFirstSetting::Off => CollationCaseFirst::False,
+        });
+        preferences.numeric_ordering = self.settings.numeric.map(|on| {
+            if on {
+                CollationNumericOrdering::True
+            } else {
+                CollationNumericOrdering::False
+            }
+        });
+        preferences
     }
 }
 
@@ -432,7 +471,7 @@ fn parse_uca_uri(uri: &str) -> Option<UcaUri> {
             // ICU4X always normalizes, which conforms to both values (module
             // docs).
             "normalization" => yes_no(value).is_some(),
-            // `reorder`: not settable in ICU4X 1.5. Any other keyword is one
+            // `reorder`: not settable in ICU4X 2.4. Any other keyword is one
             // this processor does not define.
             _ => false,
         };
@@ -511,7 +550,7 @@ fn max_variable(value: &str) -> Option<Variable> {
 
 /// Whether `version` ("The version number of the UCA to be used") is a dotted
 /// sequence of numbers no later than [`UCA_VERSION`] — missing components
-/// count as 0, so `15.1` is `15.1.0` and `6` is `6.0.0`.
+/// count as 0, so `18.0` is `18.0.0` and `6` is `6.0.0`.
 fn version_supported(version: &str) -> bool {
     let parts: Option<Vec<u32>> = version
         .split('.')
@@ -535,7 +574,7 @@ fn version_supported(version: &str) -> bool {
 /// A parsed `lang` value.
 #[derive(Debug, PartialEq, Eq)]
 struct Lang {
-    /// The locale for ICU4X (see [`Tailoring::locale`]).
+    /// The locale for ICU4X (see [`Tailoring`]'s `locale`).
     locale: String,
     /// The collation settings of its Unicode extension.
     settings: Settings,
@@ -562,25 +601,16 @@ fn parse_lang(lang: &str) -> Option<Lang> {
     if !lexical {
         return None;
     }
-    let parsed = Locale::try_from_bytes(lang.as_bytes()).ok()?;
+    let parsed = Locale::try_from_str(lang).ok()?;
     let extensions = &parsed.extensions;
     let mut exact = extensions.unicode.attributes.is_empty()
         && extensions.transform.is_empty()
         && extensions.private.is_empty()
         && extensions.other.is_empty();
-    let keywords = &extensions.unicode.keywords;
-    let mut keys: Vec<Key> = Vec::new();
-    keywords.clone().retain_by_key(|k| {
-        keys.push(*k);
-        false
-    });
     let mut settings = Settings::default();
-    let mut collation_type: Option<String> = None;
-    for k in keys {
-        let value = keywords
-            .get(&k)
-            .map(ToString::to_string)
-            .unwrap_or_default();
+    let mut collation_type: Option<&Value> = None;
+    for (k, v) in extensions.unicode.keywords.iter() {
+        let value = v.to_string();
         // "true" is spelled as no value at all.
         let boolean = match value.as_str() {
             "" | "true" => Some(true),
@@ -589,7 +619,7 @@ fn parse_lang(lang: &str) -> Option<Lang> {
         };
         let honoured = match k.as_str() {
             "co" => {
-                collation_type = Some(value);
+                collation_type = Some(v);
                 true
             }
             "kf" => set(
@@ -625,7 +655,7 @@ fn parse_lang(lang: &str) -> Option<Lang> {
                 },
             ),
             "kv" => set(&mut settings.max_variable, max_variable(&value)),
-            // Collation keywords ICU4X 1.5 cannot set: reordering, the
+            // Collation keywords ICU4X 2.4 cannot set: reordering, the
             // deprecated hiragana quaternary and variable top.
             "kr" | "kh" | "vt" => false,
             // Not a collation keyword: it does not change a collation.
@@ -633,27 +663,23 @@ fn parse_lang(lang: &str) -> Option<Lang> {
         };
         exact &= honoured;
     }
-    let mut locale = DataLocale::from(&parsed.id);
+    let mut locale = Locale::from(parsed.id.clone());
     if let Some(collation_type) = collation_type {
         // `standard` is the default type; any other must be one the data has
         // for this language (ICU4X falls back to the standard collation
-        // silently otherwise).
-        if collation_type != "standard" {
+        // silently otherwise). `-u-co` without a type is not a collation type.
+        let value = collation_type.to_string();
+        if value != "standard" {
             let mut typed = locale.clone();
-            // `-u-co` without a type is not a collation type.
-            let value = (!collation_type.is_empty())
-                .then(|| collation_type.parse().ok())
-                .flatten();
-            match value {
-                Some(value) => {
-                    typed.set_unicode_ext(key!("co"), value);
-                    if has_collation_type(&typed) {
-                        locale = typed;
-                    } else {
-                        exact = false;
-                    }
-                }
-                None => exact = false,
+            typed
+                .extensions
+                .unicode
+                .keywords
+                .set(key!("co"), collation_type.clone());
+            if !value.is_empty() && has_collation_type(&typed) {
+                locale = typed;
+            } else {
+                exact = false;
             }
         }
     }
@@ -665,88 +691,220 @@ fn parse_lang(lang: &str) -> Option<Lang> {
 }
 
 /// Whether the collation data has the `-u-co-` type of `locale` for its
-/// language (or a parent ICU4X falls back to): the tailoring ICU4X loads for
-/// it still carries the type.
-fn has_collation_type(locale: &DataLocale) -> bool {
-    let requested = locale.get_unicode_ext(&key!("co"));
-    let response = DataProvider::<CollationDataV1Marker>::load(
-        &Baked,
-        DataRequest {
-            locale,
-            metadata: Default::default(),
-        },
-    );
-    match response {
-        Ok(response) => match response.metadata.locale {
-            Some(resolved) => resolved.get_unicode_ext(&key!("co")) == requested,
-            // An exact hit.
-            None => true,
-        },
-        Err(_) => false,
+/// language or a parent in ICU4X's locale fallback (the root included:
+/// `emoji` and `eor` are root types). This is the request ICU4X itself makes
+/// first — the type as marker attributes, which its fallback keeps — and
+/// when it finds nothing ICU4X silently loads the standard collation instead.
+fn has_collation_type(locale: &Locale) -> bool {
+    let preferences = CollatorPreferences::from(locale);
+    // A type ICU4X does not know is one it cannot load.
+    let Some(collation_type) = preferences.collation_type else {
+        return false;
+    };
+    let data_locale = CollationTailoringV1::INFO.make_locale(preferences.locale_preferences);
+    let mut metadata = DataRequestMetadata::default();
+    metadata.silent = true;
+    let request = DataRequest {
+        id: DataIdentifierBorrowed::for_marker_attributes_and_locale(
+            // Every collation type is valid marker attributes.
+            DataMarkerAttributes::from_str_or_panic(collation_type.as_str()),
+            &data_locale,
+        ),
+        metadata,
+    };
+    DataProvider::<CollationMetadataV1>::load(&Baked, request).is_ok()
+}
+
+/// Where ICU4X found one kind of locale-dependent collation data: the marker
+/// attributes it was loaded with (the collation type, or none) and the locale
+/// of the entry after ICU4X's locale fallback.
+type Entry = (String, DataLocale);
+
+/// A kind of locale-dependent data the collator loaded: where it was found,
+/// and the data itself when it is compiled in (always, from `Baked`).
+struct Found<T: 'static> {
+    entry: Entry,
+    data: Option<&'static T>,
+}
+
+/// What a collator loaded while it was built, as [`Recorder`] saw it: the
+/// collation data it compares with, for the canonical key and the substring
+/// search (`search.rs`).
+#[derive(Default)]
+struct Loaded {
+    /// The metadata bits it resolved its options with, `backwards` applied.
+    metadata: u32,
+    root: Option<&'static CollationData<'static>>,
+    jamo: Option<&'static CollationJamo<'static>>,
+    /// Loaded only when the metadata says the locale has its own.
+    tailoring: Option<Found<CollationData<'static>>>,
+    /// Loaded only when the metadata says the locale reorders scripts.
+    reordering: Option<Entry>,
+    /// The locale's own table when the metadata says it has one, the root's
+    /// otherwise.
+    diacritics: Option<Found<CollationDiacritics<'static>>>,
+}
+
+/// The data provider a collator is built through: ICU4X's compiled data
+/// (`Baked`), unchanged except for the backward-second-level bit of the
+/// metadata, which `backwards` decides (module docs) — and a record of what
+/// the collator loaded.
+///
+/// ICU4X loads the metadata first and the tailoring, reordering and
+/// diacritics data according to its bits (`icu_collator` 2.4,
+/// `LocaleSpecificDataHolder::try_new_unstable`); only a load that succeeds
+/// is recorded, so the record is what the collator compares with.
+struct Recorder {
+    /// `Some(true)` sets the bit, `Some(false)` clears it, `None` leaves the
+    /// locale's own.
+    backwards: Option<bool>,
+    loaded: RefCell<Loaded>,
+}
+
+impl Recorder {
+    fn entry(request: DataRequest<'_>, response: &DataResponseMetadata) -> Entry {
+        let attributes: &str = request.id.marker_attributes;
+        (
+            attributes.to_string(),
+            // `None`: the requested entry itself.
+            response.locale.unwrap_or(*request.id.locale),
+        )
     }
 }
 
-/// The locale whose data ICU4X uses for `locale` and marker `M` after its
-/// locale fallback, or `None` when there is none.
-fn resolved_locale<M: KeyedDataMarker>(locale: &DataLocale) -> Option<String>
-where
-    Baked: DataProvider<M>,
-{
-    let response = DataProvider::<M>::load(
-        &Baked,
-        DataRequest {
-            locale,
-            metadata: Default::default(),
-        },
-    )
-    .ok()?;
-    Some(match response.metadata.locale {
-        Some(resolved) => resolved.to_string(),
-        None => locale.to_string(),
-    })
+impl DataProvider<CollationMetadataV1> for Recorder {
+    fn load(&self, req: DataRequest<'_>) -> Result<DataResponse<CollationMetadataV1>, DataError> {
+        let mut response = DataProvider::<CollationMetadataV1>::load(&Baked, req)?;
+        let mut bits = response.payload.get().bits;
+        match self.backwards {
+            Some(true) => bits |= METADATA_BACKWARDS,
+            Some(false) => bits &= !METADATA_BACKWARDS,
+            None => {}
+        }
+        self.loaded.borrow_mut().metadata = bits;
+        response.payload = DataPayload::from_owned(CollationMetadata { bits });
+        Ok(response)
+    }
 }
 
-/// A UCA collation: an ICU4X 1.5 collator for one [`Tailoring`].
+impl DataProvider<CollationTailoringV1> for Recorder {
+    fn load(&self, req: DataRequest<'_>) -> Result<DataResponse<CollationTailoringV1>, DataError> {
+        let response = DataProvider::<CollationTailoringV1>::load(&Baked, req)?;
+        self.loaded.borrow_mut().tailoring = Some(Found {
+            entry: Recorder::entry(req, &response.metadata),
+            data: response.payload.get_static(),
+        });
+        Ok(response)
+    }
+}
+
+impl DataProvider<CollationReorderingV1> for Recorder {
+    fn load(&self, req: DataRequest<'_>) -> Result<DataResponse<CollationReorderingV1>, DataError> {
+        let response = DataProvider::<CollationReorderingV1>::load(&Baked, req)?;
+        self.loaded.borrow_mut().reordering = Some(Recorder::entry(req, &response.metadata));
+        Ok(response)
+    }
+}
+
+impl DataProvider<CollationDiacriticsV1> for Recorder {
+    fn load(&self, req: DataRequest<'_>) -> Result<DataResponse<CollationDiacriticsV1>, DataError> {
+        let response = DataProvider::<CollationDiacriticsV1>::load(&Baked, req)?;
+        self.loaded.borrow_mut().diacritics = Some(Found {
+            entry: Recorder::entry(req, &response.metadata),
+            data: response.payload.get_static(),
+        });
+        Ok(response)
+    }
+}
+
+impl DataProvider<CollationRootV1> for Recorder {
+    fn load(&self, req: DataRequest<'_>) -> Result<DataResponse<CollationRootV1>, DataError> {
+        let response = DataProvider::<CollationRootV1>::load(&Baked, req)?;
+        self.loaded.borrow_mut().root = response.payload.get_static();
+        Ok(response)
+    }
+}
+
+impl DataProvider<CollationJamoV1> for Recorder {
+    fn load(&self, req: DataRequest<'_>) -> Result<DataResponse<CollationJamoV1>, DataError> {
+        let response = DataProvider::<CollationJamoV1>::load(&Baked, req)?;
+        self.loaded.borrow_mut().jamo = response.payload.get_static();
+        Ok(response)
+    }
+}
+
+impl DataProvider<CollationSpecialPrimariesV1> for Recorder {
+    fn load(
+        &self,
+        req: DataRequest<'_>,
+    ) -> Result<DataResponse<CollationSpecialPrimariesV1>, DataError> {
+        DataProvider::<CollationSpecialPrimariesV1>::load(&Baked, req)
+    }
+}
+
+impl DataProvider<NormalizerNfdDataV1> for Recorder {
+    fn load(&self, req: DataRequest<'_>) -> Result<DataResponse<NormalizerNfdDataV1>, DataError> {
+        DataProvider::<NormalizerNfdDataV1>::load(&NormalizerBaked, req)
+    }
+}
+
+impl DataProvider<NormalizerNfdTablesV1> for Recorder {
+    fn load(&self, req: DataRequest<'_>) -> Result<DataResponse<NormalizerNfdTablesV1>, DataError> {
+        DataProvider::<NormalizerNfdTablesV1>::load(&NormalizerBaked, req)
+    }
+}
+
+/// A UCA collation: an ICU4X 2.4 collator for one [`Tailoring`].
 ///
-/// It has no sort key (module docs); the substring functions are answered by
+/// It uses no sort key (module docs); the substring functions are answered by
 /// comparing substrings (module docs, "Substring matching"), with the data
-/// the search needs loaded on first use.
+/// the search needs read on first use.
 pub(crate) struct IcuCollation {
     collator: Collator,
     tailoring: Tailoring,
+    /// What the collator loaded.
+    loaded: Loaded,
     /// What the substring search reads from the collation data (`search.rs`),
-    /// loaded on the first substring function; `None` inside when it cannot
-    /// be loaded, and the search then runs without it.
+    /// prepared on the first substring function; `None` inside when it cannot
+    /// be, and the search then runs without it.
     search: OnceCell<Option<search::SearchData>>,
 }
 
 impl IcuCollation {
     /// The collator for `tailoring`; `None` when ICU4X cannot build one.
     fn new(tailoring: Tailoring) -> Option<Self> {
-        let collator = Collator::try_new(&tailoring.locale(), tailoring.options()).ok()?;
+        let recorder = Recorder {
+            backwards: tailoring.settings.backwards,
+            loaded: RefCell::default(),
+        };
+        let collator =
+            Collator::try_new_unstable(&recorder, tailoring.preferences(), tailoring.options())
+                .ok()?;
         Some(Self {
             collator,
             tailoring,
+            loaded: recorder.loaded.into_inner(),
             search: OnceCell::new(),
         })
     }
 
-    /// What decides this collator's behaviour: the locales ICU4X actually
-    /// loaded each kind of collation data for (after its locale fallback) and
-    /// the options it resolved (the request merged with the locale's
-    /// defaults). Two collators with the same key compare every pair of
+    /// What decides this collator's behaviour: the metadata bits it resolved
+    /// its options with (`backwards` applied — ICU4X's resolved options do not
+    /// show it), the entries of the locale-dependent data it loaded (after
+    /// its locale fallback), and the options it resolved (the request merged
+    /// with the locale's defaults). The rest — the root data, the jamo table,
+    /// the special primaries, the decompositions — is the same for every
+    /// collator. Two collators with the same key compare every pair of
     /// strings alike.
     fn canonical_key(&self) -> CanonicalKey {
-        let locale = self.tailoring.locale();
-        (
-            [
-                resolved_locale::<CollationMetadataV1Marker>(&locale),
-                resolved_locale::<CollationDataV1Marker>(&locale),
-                resolved_locale::<CollationReorderingV1Marker>(&locale),
-                resolved_locale::<CollationDiacriticsV1Marker>(&locale),
-            ],
-            format!("{:?}", self.collator.resolved_options()),
-        )
+        let loaded = &self.loaded;
+        CanonicalKey {
+            metadata: loaded.metadata,
+            tailoring: loaded.tailoring.as_ref().map(|found| found.entry.clone()),
+            reordering: loaded.reordering.clone(),
+            diacritics: loaded.diacritics.as_ref().map(|found| found.entry.clone()),
+            options: format!("{:?}", self.collator.as_borrowed().resolved_options()),
+        }
     }
 
     /// Whether `s` "contains only ignorable collation units" (F&O 2.0 §7.5):
@@ -755,19 +913,23 @@ impl IcuCollation {
         s.is_empty() || self.compare(s, "") == Ordering::Equal
     }
 
-    /// The collation data for the substring search, loaded once: the same
-    /// locale, and the same options at primary strength without a case level
-    /// for the primary filter (`search.rs`).
+    /// The collation data for the substring search, prepared once: what the
+    /// collator loaded, and a collator with the same preferences and options
+    /// at primary strength without a case level for the primary filter
+    /// (`search.rs`). That one is built from the compiled data directly:
+    /// the only bit `Recorder` changes, `backwards`, orders the secondary
+    /// level, which a primary comparison never reaches.
     fn search_data(&self) -> Option<&search::SearchData> {
         self.search
             .get_or_init(|| {
                 let mut primary = self.tailoring.options();
                 primary.strength = Some(Strength::Primary);
                 primary.case_level = Some(CaseLevel::Off);
+                let primary = Collator::try_new(self.tailoring.preferences(), primary).ok()?;
                 search::SearchData::new(
-                    &self.tailoring.locale(),
+                    &self.loaded,
                     primary,
-                    self.collator.resolved_options(),
+                    self.collator.as_borrowed().resolved_options(),
                 )
             })
             .as_ref()
@@ -780,13 +942,11 @@ impl IcuCollation {
 }
 
 impl Collation for IcuCollation {
+    /// ICU4X 2.4 skips an identical prefix of the two strings before it
+    /// compares, so equal strings — common in `=` and grouping — cost one
+    /// pass of a byte comparison.
     fn compare(&self, a: &str, b: &str) -> Ordering {
-        // ICU4X 1.5 does not skip an identical prefix ("TODO(#2010)"); equal
-        // strings are common enough in `=` and grouping to test first.
-        if a == b {
-            return Ordering::Equal;
-        }
-        self.collator.compare(a, b)
+        self.collator.as_borrowed().compare(a, b)
     }
 
     /// The leftmost minimal match (module docs, "Substring matching"), found
@@ -830,15 +990,25 @@ impl fmt::Debug for IcuCollation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IcuCollation")
             .field("tailoring", &self.tailoring)
-            .field("resolved", &self.collator.resolved_options())
+            .field("resolved", &self.collator.as_borrowed().resolved_options())
             .finish()
     }
 }
 
-/// [`IcuCollation::canonical_key`]: the resolved locales of the collation
-/// metadata, tailoring, reordering and diacritics data, and the resolved
-/// options.
-type CanonicalKey = ([Option<String>; 4], String);
+/// [`IcuCollation::canonical_key`].
+#[derive(PartialEq, Eq, Hash)]
+struct CanonicalKey {
+    /// The metadata bits the options were resolved with.
+    metadata: u32,
+    /// Where the tailoring, reordering and diacritics data were found
+    /// (`None`: not loaded).
+    tailoring: Option<Entry>,
+    reordering: Option<Entry>,
+    diacritics: Option<Entry>,
+    /// The resolved options, as their `Debug` text (ICU4X's type has no
+    /// `Eq` or `Hash`).
+    options: String,
+}
 
 /// A cache entry: the collator, or `None` for a tailoring ICU4X could not
 /// build (remembered too, so a refused URI is not retried on every use).
@@ -909,8 +1079,8 @@ impl UcaCollations {
     /// raising the strength to tertiary would bring those back. An explicit
     /// `case-order` wins over a `-u-kc-false` in `lang` as it wins over
     /// `-u-kf-`. At tertiary strength and above case is already a difference,
-    /// and nothing changes. (ICU4X 1.5 locale data never changes the default
-    /// strength, tertiary — `CollationMetadataV1` has no strength bit — so a
+    /// and nothing changes. (ICU4X 2.4 locale data never changes the default
+    /// strength, tertiary — `CollationMetadata` has no strength bit — so a
     /// strength the request leaves open is tertiary.) With a `collation`
     /// attribute none of this applies: "The `lang` and `case-order`
     /// attributes are ignored if a `collation` attribute is present."
@@ -1048,7 +1218,7 @@ mod tests {
     #[test]
     fn unsupported_parameters_are_ignored_unless_fallback_is_no() {
         for parameter in [
-            "version=15.2",
+            "version=18.1",
             "version=x",
             "reorder=Grek,Latn",
             "alternate=blanked;strength=identical",
@@ -1083,7 +1253,7 @@ mod tests {
         }
         // Ignored entirely when nothing of it can be honoured.
         for parameter in [
-            "version=15.2",
+            "version=18.1",
             "reorder=Grek",
             "lang=x-klingon",
             "frobnicate=1",
@@ -1103,19 +1273,21 @@ mod tests {
     /// "The version number of the UCA to be used" — up to the data's.
     #[test]
     fn versions_up_to_the_data_s_are_supported() {
-        for version in ["15.1.0", "15.1", "15", "6.2.0", "1", "15.0.99", "15.1.0.0"] {
+        for version in [
+            "18.0.0", "18.0", "18", "15.1.0", "6.2.0", "1", "17.0.99", "18.0.0.0",
+        ] {
             assert!(version_supported(version), "{version}");
         }
         for version in [
-            "15.1.1",
-            "15.2",
-            "16",
-            "16.0.0",
+            "18.0.1",
+            "18.1",
+            "19",
+            "19.0.0",
             "",
-            "15.",
+            "18.",
             ".1",
             "a",
-            "15.1-beta",
+            "18.0-beta",
         ] {
             assert!(!version_supported(version), "{version}");
         }
@@ -1220,19 +1392,48 @@ mod tests {
         assert_eq!(cache.canonical.borrow().len(), 3);
     }
 
-    /// F6's evidence: the data is UCA 15.1. U+2EBF0 (CJK Unified Ideographs
-    /// Extension I, new in Unicode 15.1) has the implicit weight of an
-    /// assigned unified ideograph (base FB80, before U+30000 of Extension G),
-    /// not that of an unassigned code point (base FBC0); U+105C0 (Todhri, new
-    /// in Unicode 16.0) is still unassigned, so it sorts after every Han
-    /// ideograph instead of among the scripts.
+    /// `backwards` reaches ICU4X through the metadata (module docs), which
+    /// its resolved options do not show, so the canonical key carries it:
+    /// `backwards=yes` keeps the root apart, and makes it Canadian French
+    /// (whose data differs from the root's in that bit alone), and
+    /// `backwards=no` makes Canadian French the root.
     #[test]
-    fn the_data_is_uca_15_1() {
+    fn backwards_is_part_of_the_canonical_tailoring() {
+        let cache = UcaCollations::default();
+        let get = |query: &str| {
+            cache
+                .for_uri(&format!("http://www.w3.org/2013/collation/UCA{query}"))
+                .unwrap()
+        };
+        let root = get("");
+        let backwards = get("?backwards=yes");
+        assert!(!Rc::ptr_eq(&root, &backwards));
+        assert_eq!(root.compare("côte", "coté"), Ordering::Greater);
+        assert_eq!(backwards.compare("côte", "coté"), Ordering::Less);
+        assert!(Rc::ptr_eq(&root, &get("?backwards=no")));
+        assert!(Rc::ptr_eq(&backwards, &get("?lang=fr-CA")));
+        assert!(Rc::ptr_eq(&backwards, &get("?lang=fr-CA;backwards=yes")));
+        assert!(Rc::ptr_eq(&root, &get("?lang=fr-CA;backwards=no")));
+        assert!(Rc::ptr_eq(&backwards, &get("?lang=en-u-kb")));
+        assert_eq!(cache.canonical.borrow().len(), 2);
+    }
+
+    /// The data is UCA 18.0 ([`UCA_VERSION`]). Code points unassigned in the
+    /// data have implicit weights after every script and every Han
+    /// ideograph, in code point order. U+A7DD (a Latin capital letter new in
+    /// Unicode 18.0) sorts among the letters, before U+4E00; U+3D000 (Seal, a
+    /// script new in 18.0) has its script's weight, before the unassigned
+    /// U+0378 although its code point is greater; U+A7DE, still unassigned in
+    /// 18.0, sorts after U+4E00 and U+3D000 although its code point lies
+    /// between them.
+    #[test]
+    fn the_data_is_uca_18_0() {
         let root = IcuCollation::new(Tailoring::default()).unwrap();
-        assert_eq!(root.compare("\u{2EBF0}", "\u{30000}"), Ordering::Less);
-        assert_eq!(root.compare("\u{105C0}", "\u{4E00}"), Ordering::Greater);
-        assert_eq!(root.compare("\u{105C0}", "\u{30000}"), Ordering::Greater);
-        assert_eq!(UCA_VERSION, [15, 1, 0]);
+        assert_eq!(root.compare("\u{A7DD}", "\u{4E00}"), Ordering::Less);
+        assert_eq!(root.compare("\u{3D000}", "\u{378}"), Ordering::Less);
+        assert_eq!(root.compare("\u{A7DE}", "\u{4E00}"), Ordering::Greater);
+        assert_eq!(root.compare("\u{A7DE}", "\u{3D000}"), Ordering::Greater);
+        assert_eq!(UCA_VERSION, [18, 0, 0]);
     }
 
     // ─── The substring search ─────────────────────────────────────────────
@@ -1547,8 +1748,10 @@ mod tests {
     /// (`SearchData::sentinel`), and every other character of the BMP sorts
     /// before it at primary strength — in the root collation and in
     /// tailorings that reorder scripts or tailor many characters. (A wider
-    /// check — 78 tailorings, all of Unicode, shifted and numeric variants —
-    /// was run once, outside the test suite.)
+    /// check — the 114 locale and collation-type entries of the ICU4X 2.4
+    /// data, all of Unicode, shifted and numeric variants, and every weight
+    /// of the root and the tailorings — was run once, outside the test
+    /// suite.)
     #[test]
     fn u_ffff_has_the_greatest_primary_weight() {
         for query in [

@@ -112,15 +112,10 @@ enum Child {
 
 /// One open element, or the document node at the bottom of the stack.
 struct Frame<N> {
-    /// The element; `None` for the document node.
+    /// The element; `None` for the document node. Its name is the end tag's.
     node: Option<N>,
     /// Where this element's namespace declarations start on the scope stack.
     ns_mark: usize,
-    /// The element's default namespace in the tree — its own `xmlns`
-    /// declaration, else its parent's; empty for none (or `xmlns=""`).
-    tree_default: String,
-    /// The end tag's name.
-    name: String,
     layout: Layout,
     prev: Option<Child>,
     /// HTML `script` / `style`: "The HTML output method MUST NOT perform
@@ -188,6 +183,56 @@ impl Scope {
     }
 }
 
+/// Which bytes of UTF-8 text end a run of characters that are written as they
+/// stand: markup characters, and the first byte of every character that is, or
+/// may be, written as a reference. A continuation byte is `true` only in a
+/// table where every byte that can precede it in a character is too, so the
+/// first `true` byte of a text always starts a character.
+type Special = [bool; 256];
+
+/// [`Special`] for text (`attribute` false) or for an attribute value; `narrow`
+/// for an encoding that cannot hold every character, where any character
+/// outside ASCII has to be looked at.
+const fn special(attribute: bool, narrow: bool) -> Special {
+    let mut table = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        table[byte] = match byte as u8 {
+            // Tab and LF stand as they are in text (`Writer::is_referenced`).
+            b'\t' | b'\n' => attribute,
+            0..=0x1F | 0x7F | b'&' | b'<' | b'>' => true,
+            b'"' | b'\'' => attribute,
+            0..=0x7E => false,
+            // U+0080–U+00BF, the C1 controls among them, and U+2000–U+2FFF,
+            // U+2028 among them.
+            0xC2 | 0xE2 => true,
+            _ => narrow,
+        };
+        byte += 1;
+    }
+    table
+}
+
+static TEXT: Special = special(false, false);
+static TEXT_NARROW: Special = special(false, true);
+static ATTRIBUTE: Special = special(true, false);
+static ATTRIBUTE_NARROW: Special = special(true, true);
+
+/// Moves the longest prefix of `rest` that holds no `special` byte to `out`;
+/// returns the character after it, taken off `rest` too, or `None` at the end.
+fn plain_run(rest: &mut &str, special: &Special, out: &mut String) -> Option<char> {
+    let end = rest
+        .bytes()
+        .position(|byte| special[usize::from(byte)])
+        .unwrap_or(rest.len());
+    let (run, tail) = rest.split_at(end);
+    out.push_str(run);
+    let mut chars = tail.chars();
+    let next = chars.next();
+    *rest = chars.as_str();
+    next
+}
+
 struct Writer<'a, 'o> {
     p: &'a SerializationParams,
     marks: Option<&'a EscapingMarks>,
@@ -229,8 +274,6 @@ impl<'a, 'o> Writer<'a, 'o> {
         let mut stack: Vec<Frame<N>> = vec![Frame {
             node: None,
             ns_mark: 0,
-            tree_default: String::new(),
-            name: String::new(),
             layout,
             // The declaration stands in for the document's opening boundary.
             prev: declaration.then_some(Child::Other),
@@ -249,11 +292,12 @@ impl<'a, 'o> Writer<'a, 'o> {
                 if frame.layout.enabled && frame.prev == Some(Child::Block) {
                     self.newline(stack.len() - 1);
                 }
+                let mut element = frame.node.expect("an element frame");
                 self.out.push_str("</");
-                self.out.push_str(&frame.name);
+                self.push_name(&element);
                 self.out.push('>');
                 self.ns.truncate(frame.ns_mark);
-                cursor = next_sibling(frame.node.as_ref().expect("an element frame"));
+                cursor = element.move_to_next_sibling().then_some(element);
                 continue;
             };
             let depth = stack.len() - 1;
@@ -275,31 +319,27 @@ impl<'a, 'o> Writer<'a, 'o> {
                     if self.doctype_pending {
                         self.doctype(&node)?;
                     }
-                    let parent = stack.last().expect("frame");
-                    let parent_layout = parent.layout;
+                    let parent_layout = stack.last().expect("frame").layout;
                     let ns_mark = self.ns.mark();
-                    let name = qualified(node.prefix(), node.local_name());
-                    self.check_name(&name)?;
+                    self.check_qualified(&node)?;
                     self.out.push('<');
-                    self.out.push_str(&name);
-                    let tree_default = self.namespace_declarations(&node, &parent.tree_default)?;
+                    self.push_name(&node);
+                    self.namespace_declarations(&node)?;
                     let space = self.attributes(&node, kind)?;
                     let meta = self.content_type_meta(&node, kind);
                     let first = first_child(&node);
                     if first.is_none() && meta.is_none() {
-                        self.empty_element(&name, &node, kind);
+                        self.empty_element(&node, kind);
                         self.ns.truncate(ns_mark);
-                        cursor = next_sibling(&node);
+                        cursor = into_next_sibling(node);
                         continue;
                     }
                     self.out.push('>');
                     let cdata = self.is_cdata_element(&node);
                     let layout = self.content_layout(&node, parent_layout, space, kind, cdata);
                     let mut frame = Frame {
-                        node: Some(node.clone()),
+                        node: Some(node),
                         ns_mark,
-                        tree_default,
-                        name,
                         layout,
                         prev: None,
                         raw: kind.raw,
@@ -324,7 +364,7 @@ impl<'a, 'o> Writer<'a, 'o> {
                 kind if kind.is_text_like() => {
                     let ordinal = self.text_ordinal;
                     self.text_ordinal += 1;
-                    let value = node.value();
+                    let value = node.value_ref();
                     // A container with layout has no text but whitespace-only
                     // text without a character-mapped character
                     // (`content_layout`).
@@ -332,7 +372,8 @@ impl<'a, 'o> Writer<'a, 'o> {
                     let child = if frame.layout.enabled {
                         let next = next_sibling(&node).map(|n| self.child_kind(&n));
                         if self.replaceable_whitespace(frame, next) {
-                            cursor = next_sibling(&node);
+                            drop(value);
+                            cursor = into_next_sibling(node);
                             continue;
                         }
                         Child::Space
@@ -346,7 +387,7 @@ impl<'a, 'o> Writer<'a, 'o> {
                 }
                 DomNodeType::Comment => {
                     self.boundary(stack.last_mut().expect("frame"), Child::Other, depth);
-                    let value = node.value();
+                    let value = node.value_ref();
                     self.check_unescapable(&value, "a comment")?;
                     self.check_html_controls(&value, "a comment")?;
                     self.out.push_str("<!--");
@@ -355,12 +396,28 @@ impl<'a, 'o> Writer<'a, 'o> {
                 }
                 DomNodeType::ProcessingInstruction => {
                     self.boundary(stack.last_mut().expect("frame"), Child::Other, depth);
-                    self.processing_instruction(node.local_name(), &node.value())?;
+                    self.processing_instruction(node.local_name(), &node.value_ref())?;
                 }
                 _ => {}
             }
-            cursor = next_sibling(&node);
+            cursor = into_next_sibling(node);
         }
+    }
+
+    /// Writes the qualified name of the element or attribute at `node`.
+    fn push_name<N: DomNavigator>(&mut self, node: &N) {
+        let prefix = node.prefix();
+        if !prefix.is_empty() {
+            self.out.push_str(prefix);
+            self.out.push(':');
+        }
+        self.out.push_str(node.local_name());
+    }
+
+    /// [`check_name`](Self::check_name) for the qualified name of `node`.
+    fn check_qualified<N: DomNavigator>(&self, node: &N) -> Result<(), XsltError> {
+        self.check_name(node.prefix())?;
+        self.check_name(node.local_name())
     }
 
     // ── Layout ───────────────────────────────────────────────────────
@@ -540,6 +597,9 @@ impl<'a, 'o> Writer<'a, 'o> {
 
     /// How the method sees the element at `node`.
     fn kind<N: DomNavigator>(&self, node: &N) -> Kind {
+        if !self.html && !self.xhtml {
+            return Kind::default();
+        }
         let (uri, local) = (node.namespace_uri(), node.local_name());
         if self.html && uri.is_empty() {
             let lower = local.to_ascii_lowercase();
@@ -583,17 +643,21 @@ impl<'a, 'o> Writer<'a, 'o> {
     /// * HTML (§7.1): "The HTML output method MUST NOT output an end-tag for an
     ///   empty element if the element type has an empty content model"; any
     ///   other HTML element gets its end tag.
-    fn empty_element<N: DomNavigator>(&mut self, name: &str, node: &N, kind: Kind) {
+    fn empty_element<N: DomNavigator>(&mut self, node: &N, kind: Kind) {
         if self.xhtml {
             if kind.vocabulary && kind.empty_model {
                 self.out.push_str(" />");
             } else {
-                let _ = write!(self.out, "></{name}>");
+                self.out.push_str("></");
+                self.push_name(node);
+                self.out.push('>');
             }
         } else if self.html && node.namespace_uri().is_empty() {
             self.out.push('>');
             if !kind.empty_model {
-                let _ = write!(self.out, "</{name}>");
+                self.out.push_str("</");
+                self.push_name(node);
+                self.out.push('>');
             }
         } else {
             self.out.push_str("/>");
@@ -623,9 +687,12 @@ impl<'a, 'o> Writer<'a, 'o> {
     /// minus what is already bound identically, plus `xmlns=""` when it leaves
     /// an inherited default namespace; sorted by prefix, the default first.
     /// A prefixed binding to the empty URI is an XML 1.1 undeclaration, which
-    /// XML 1.0 cannot write (§5.1.7), so it is never written. Returns the
-    /// element's default namespace in the tree (empty for none), given its
-    /// parent's.
+    /// XML 1.0 cannot write (§5.1.7), so it is never written.
+    ///
+    /// The parent's default namespace in the tree is the one in the writer's
+    /// scope here: a start tag leaves the scope with its element's own default
+    /// (`xmlns=""` included), and an element's declarations leave the scope
+    /// with it. So an element that declares nothing writes nothing.
     ///
     /// Only the element's **own** declarations are read
     /// (`NamespaceAxisScope::Local`): every binding it inherits is in scope at
@@ -634,35 +701,31 @@ impl<'a, 'o> Writer<'a, 'o> {
     /// declaration here. That keeps the cost per element independent of the
     /// tree's depth — the in-scope set (`ExcludeXml`) is gathered from every
     /// ancestor — and gives the same declarations.
-    fn namespace_declarations<N: DomNavigator>(
-        &mut self,
-        node: &N,
-        parent_default: &str,
-    ) -> Result<String, XsltError> {
-        let mut own: Vec<(String, String)> = Vec::new();
+    fn namespace_declarations<N: DomNavigator>(&mut self, node: &N) -> Result<(), XsltError> {
         let mut ns = node.clone();
-        if ns.move_to_first_namespace(NamespaceAxisScope::Local) {
-            loop {
-                let prefix = ns.local_name();
-                // The first declaration of a prefix is the one in scope, as on
-                // the in-scope axis.
-                if prefix != "xml" && !own.iter().any(|(p, _)| p == prefix) {
-                    own.push((prefix.to_string(), ns.value()));
-                }
-                if !ns.move_to_next_namespace(NamespaceAxisScope::Local) {
-                    break;
-                }
+        if !ns.move_to_first_namespace(NamespaceAxisScope::Local) {
+            return Ok(());
+        }
+        let mut own: Vec<(String, String)> = Vec::new();
+        loop {
+            let prefix = ns.local_name();
+            // The first declaration of a prefix is the one in scope, as on
+            // the in-scope axis.
+            if prefix != "xml" && !own.iter().any(|(p, _)| p == prefix) {
+                own.push((prefix.to_string(), ns.value()));
+            }
+            if !ns.move_to_next_namespace(NamespaceAxisScope::Local) {
+                break;
             }
         }
-        let tree_default = match own.iter().find(|(p, _)| p.is_empty()) {
-            Some((_, uri)) => uri.clone(),
-            None => parent_default.to_string(),
-        };
+        let undeclares_default = own
+            .iter()
+            .any(|(prefix, uri)| prefix.is_empty() && uri.is_empty());
         let mut declared: Vec<(String, String)> = own
             .into_iter()
             .filter(|(prefix, uri)| !uri.is_empty() && !self.is_bound(prefix, uri))
             .collect();
-        if tree_default.is_empty() && matches!(self.in_scope(""), Some(uri) if !uri.is_empty()) {
+        if undeclares_default && !self.is_bound("", "") {
             declared.push((String::new(), String::new()));
         }
         declared.sort_by(|(a, _), (b, _)| a.cmp(b));
@@ -677,7 +740,7 @@ impl<'a, 'o> Writer<'a, 'o> {
             self.out.push('"');
             self.ns.push(prefix, uri);
         }
-        Ok(tree_default)
+        Ok(())
     }
 
     fn in_scope(&self, prefix: &str) -> Option<&str> {
@@ -707,28 +770,24 @@ impl<'a, 'o> Writer<'a, 'o> {
         }
         let element_name = self.vocabulary_name(node.local_name());
         loop {
-            let (uri, local) = (
-                attr.namespace_uri().to_string(),
-                attr.local_name().to_string(),
-            );
-            let value = attr.value();
+            let (uri, local) = (attr.namespace_uri(), attr.local_name());
+            let value = attr.value_ref();
             if uri == XML_NS && local == "space" {
-                space = match value.as_str() {
+                space = match &*value {
                     "preserve" => Some(true),
                     "default" => Some(false),
                     _ => None,
                 };
             }
-            let name = qualified(attr.prefix(), &local);
-            self.check_name(&name)?;
+            self.check_qualified(&attr)?;
             self.out.push(' ');
-            self.out.push_str(&name);
+            self.push_name(&attr);
             let own = kind.vocabulary && uri.is_empty();
-            let attribute_name = self.vocabulary_name(&local);
+            let attribute_name = self.vocabulary_name(local);
             if self.html
                 && own
                 && html::is_boolean_attribute(&attribute_name)
-                && value.eq_ignore_ascii_case(&local)
+                && value.eq_ignore_ascii_case(local)
             {
                 // §7.2: "The HTML output method MUST output boolean attributes
                 // (that is attributes with only a single allowed value that is
@@ -752,6 +811,7 @@ impl<'a, 'o> Writer<'a, 'o> {
                     self.attribute_value(&value)?;
                 }
             }
+            drop(value);
             if !attr.move_to_next_attribute() {
                 break;
             }
@@ -911,11 +971,10 @@ impl<'a, 'o> Writer<'a, 'o> {
     /// normalized), the rest as raw HTML content, a CDATA section or escaped
     /// text.
     fn text(&mut self, value: &str, ordinal: u32, raw: bool, cdata: bool) -> Result<(), XsltError> {
-        let segments = match self.marks {
-            Some(marks) => marks.segments(ordinal, value),
-            None => vec![(value, false)],
+        let Some(marks) = self.marks.filter(|marks| !marks.is_empty()) else {
+            return self.escaped_segment(value, raw, cdata);
         };
-        for (segment, disabled) in segments {
+        for (segment, disabled) in marks.segments(ordinal, value) {
             if disabled {
                 // §20.2: escaping suppressed — but "If output escaping is
                 // disabled for a character that is not representable in the
@@ -939,19 +998,26 @@ impl<'a, 'o> Writer<'a, 'o> {
                         let _ = write!(self.out, "&#{};", c as u32);
                     }
                 }
-            } else if cdata {
-                self.cdata_section(segment)?;
             } else {
-                self.mapped(segment, |w, run| {
-                    if raw {
-                        w.raw_content(run)
-                    } else {
-                        w.escape_text(run)
-                    }
-                })?;
+                self.escaped_segment(segment, raw, cdata)?;
             }
         }
         Ok(())
+    }
+
+    /// Text without the disable-escaping property: raw HTML content, a CDATA
+    /// section or escaped text.
+    fn escaped_segment(&mut self, text: &str, raw: bool, cdata: bool) -> Result<(), XsltError> {
+        if cdata {
+            return self.cdata_section(text);
+        }
+        self.mapped(text, |w, run| {
+            if raw {
+                w.raw_content(run)
+            } else {
+                w.escape_text(run)
+            }
+        })
     }
 
     /// Applies the character map to `text`: mapped characters are replaced by
@@ -1032,7 +1098,13 @@ impl<'a, 'o> Writer<'a, 'o> {
 
     /// Escapes `text` as text-node content (the table in the module docs).
     fn escape_text(&mut self, text: &str) -> Result<(), XsltError> {
-        for c in text.chars() {
+        let special = if self.p.encoding.represents_all() {
+            &TEXT
+        } else {
+            &TEXT_NARROW
+        };
+        let mut rest = text;
+        while let Some(c) = plain_run(&mut rest, special, self.out) {
             match c {
                 '&' => self.out.push_str("&amp;"),
                 '<' => self.out.push_str("&lt;"),
@@ -1050,10 +1122,15 @@ impl<'a, 'o> Writer<'a, 'o> {
     /// immediately followed by a { character". The delimiter is escaped as a
     /// numeric reference — never `&apos;`, which XHTML must not use (§6).
     fn escape_attribute(&mut self, value: &str, quote: char) -> Result<(), XsltError> {
-        let mut chars = value.chars().peekable();
-        while let Some(c) = chars.next() {
+        let special = if self.p.encoding.represents_all() {
+            &ATTRIBUTE
+        } else {
+            &ATTRIBUTE_NARROW
+        };
+        let mut rest = value;
+        while let Some(c) = plain_run(&mut rest, special, self.out) {
             match c {
-                '&' if self.html && chars.peek() == Some(&'{') => self.out.push('&'),
+                '&' if self.html && rest.starts_with('{') => self.out.push('&'),
                 '&' => self.out.push_str("&amp;"),
                 '<' if self.html => self.out.push('<'),
                 '<' => self.out.push_str("&lt;"),
@@ -1171,7 +1248,7 @@ impl<'a, 'o> Writer<'a, 'o> {
         self.check_html_controls(text, "a CDATA section")?;
         let text = self.p.normalization.apply(text);
         let mut open = false;
-        let mut rest = text.as_str();
+        let mut rest = &*text;
         while let Some(c) = rest.chars().next() {
             if self.is_referenced(c) {
                 if open {
@@ -1278,6 +1355,11 @@ fn first_child<N: DomNavigator>(node: &N) -> Option<N> {
 fn next_sibling<N: DomNavigator>(node: &N) -> Option<N> {
     let mut sibling = node.clone();
     sibling.move_to_next_sibling().then_some(sibling)
+}
+
+/// [`next_sibling`] of a node that is done with.
+fn into_next_sibling<N: DomNavigator>(mut node: N) -> Option<N> {
+    node.move_to_next_sibling().then_some(node)
 }
 
 fn has_element_child<N: DomNavigator>(node: &N) -> bool {

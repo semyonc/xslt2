@@ -111,7 +111,10 @@ pub struct XsltContext<'t> {
     /// The current template rule (§5.4) — one *alternative* of a declaration's
     /// pattern, because that is what §6.4 calls a template rule.
     pub current_rule: Option<RuleId>,
-    pub tunnel: Rc<TunnelMap<'t>>,
+    /// The tunnel parameters; `None` when there are none, so that a context
+    /// with none — every one built from [`empty`](Self::empty) — allocates
+    /// nothing for them.
+    pub tunnel: Option<Rc<TunnelMap<'t>>>,
     /// The current group and grouping key (§14.1, §14.2); `None` when both are
     /// the empty sequence. §5.4.4: set by `xsl:for-each-group`, cleared by
     /// "calls on stylesheet functions" — and by nothing else, so a template
@@ -167,7 +170,7 @@ impl<'t> XsltContext<'t> {
             current: None,
             mode: ModeKey::Default,
             current_rule: None,
-            tunnel: Rc::new(TunnelMap::default()),
+            tunnel: None,
             group: None,
             captured: None,
             final_output: false,
@@ -191,12 +194,43 @@ impl<'t> XsltContext<'t> {
     /// `xsl:apply-templates` and the built-in rules all set `current()` to the
     /// new focus item.
     pub(super) fn with_focus(&self, item: XmlItem<Nav<'t>>, position: usize, size: usize) -> Self {
+        let mut inner = self.for_selection(self.mode.clone(), self.current_rule, size);
+        inner.set_focus(item, position);
+        inner
+    }
+
+    /// The context in which the items of a selection of `size` items are
+    /// processed one after another — by `xsl:for-each`, `xsl:apply-templates`
+    /// and the built-in rules — in `mode` and with `current_rule`, before
+    /// [`set_focus`](Self::set_focus) gives it the first item. What the items
+    /// share (the mode, the tunnel parameters, the current group and captured
+    /// substrings, the output state) is copied from this context once for the
+    /// whole selection.
+    pub(super) fn for_selection(
+        &self,
+        mode: ModeKey,
+        current_rule: Option<RuleId>,
+        size: usize,
+    ) -> Self {
         Self {
-            item: Some(item.clone()),
-            position,
+            item: None,
+            position: 0,
             size,
-            current: Some(item),
-            ..self.clone()
+            current: None,
+            mode,
+            current_rule,
+            tunnel: self.tunnel.clone(),
+            group: self.group.clone(),
+            captured: self.captured.clone(),
+            final_output: self.final_output,
         }
+    }
+
+    /// Replaces the focus with `item` at `position` of the selection, and
+    /// `current()` with it too (§16.6.2).
+    pub(super) fn set_focus(&mut self, item: XmlItem<Nav<'t>>, position: usize) {
+        self.item = Some(item.clone());
+        self.current = Some(item);
+        self.position = position;
     }
 }

@@ -7,13 +7,16 @@
 //!
 //! # Why comparing every candidate is too slow
 //!
-//! ICU4X 1.5 offers `compare` and nothing else, so a match is found by
-//! comparing candidates `H[i..j]` of the haystack with the needle `N`. There
-//! are *n*(*n* + 1)/2 candidates, and one comparison reads both strings up to
-//! their first primary difference, which for a candidate that shares a long
-//! prefix with the needle is the length of that prefix: the work is cubic. A
-//! haystack of 2,000 × `a` searched for 1,000 × `a` + `b` took 21.5 s in a
-//! release build. Four facts make the search exact and fast. **W1** below is
+//! ICU4X 2.4 offers `compare` (and sort keys, which do not locate a
+//! substring), so a match is found by comparing candidates `H[i..j]` of the
+//! haystack with the needle `N`. There are *n*(*n* + 1)/2 candidates, and one
+//! comparison reads both strings up to their first primary difference, which
+//! for a candidate that shares a long prefix with the needle is the length of
+//! that prefix: the work is cubic. With ICU4X 1.5 a haystack of 2,000 × `a`
+//! searched for 1,000 × `a` + `b` took 21.5 s in a release build (ICU4X 2.4
+//! first skips a byte-identical prefix, which makes that example cheap but
+//! not a prefix that is only collation-equal, such as `A…` against `a…` at
+//! primary strength). Four facts make the search exact and fast. **W1** below is
 //! the sequence of non-zero primary weights of a string's collation
 //! elements, after variable weighting.
 //!
@@ -24,9 +27,10 @@
 //!
 //! * **The data says which characters are context-free.** [`classify`]
 //!   reads the collation data ICU4X compares with — the tailoring's and the
-//!   root's CE32 tries and their contraction and prefix tries (ICU4X 1.5's
-//!   public `provider` structs, in ICU's CE32 format), the diacritics table —
-//!   and the canonical decompositions, and calls a character
+//!   root's CE32 tries and their contraction and prefix tries (ICU4X 2.4's
+//!   public `provider` structs, in ICU's CE32 format, as the collator loaded
+//!   them: `Recorder` in `uca.rs`), the diacritics and jamo tables — and the
+//!   canonical decompositions, and calls a character
 //!   **context-free** when the collation elements it produces cannot depend
 //!   on the characters around it and it changes none of theirs; for those it
 //!   counts the collation elements with a non-zero primary weight. It follows
@@ -47,11 +51,14 @@
 //!   such as “Sch” ≤ X ≤ “Sch\uFFFF”, to include all strings starting with
 //!   "sch" or equivalent", and "U+FFFD..U+FFFF are not further tailorable,
 //!   and nothing can tailor to them" — so no contraction contains it either.
-//!   ICU4X 1.5's data agrees: U+FFFF's CE32 is `FFFF0505`, and at primary
-//!   strength every other code point sorts below it in 78 tailorings,
-//!   shifted and not, numeric and not, with no expansion or offset weight
-//!   reaching it (checked once over 78 tailorings; `SearchData::new` re-checks
-//!   the CE32, and the contraction walks check that U+FFFF continues none).
+//!   ICU4X 2.4's data agrees, as 1.5's did: U+FFFF's CE32 is `FFFF0505`; at
+//!   primary strength every other code point sorts below it for each of the
+//!   114 locale and collation-type entries of the data, shifted and not,
+//!   numeric and not; no CE32, expansion or offset weight of the root or of
+//!   the 102 tailorings reaches its primary weight, and no contraction or
+//!   prefix contains it (checked once, outside the test suite;
+//!   `SearchData::new` re-checks the CE32, and the contraction and prefix
+//!   walks check that U+FFFF continues none).
 //!   So for a string `A` and a needle without U+FFFF, W1(`A`) is a prefix of
 //!   W1(`N`) exactly when `P` finds `A ≤ N` and `N < A + U+FFFF`.
 //!
@@ -97,8 +104,9 @@
 //! Each comparison is charged the length of its candidate (ICU4X reads the
 //! two strings in step and stops at the first difference, so about as much
 //! of the needle as of the candidate). A search that would exceed [`BUDGET`]
-//! — about a second in a release build, reached only by the candidate-by-
-//! candidate search over long dependent stretches — stops, and the caller
+//! — about a second in a release build as calibrated with ICU4X 1.5,
+//! reached only by the candidate-by-candidate search over long dependent
+//! stretches — stops, and the caller
 //! raises FOCH0004. F&O 2.0 §7.5: "It is possible to define collations that
 //! do not have the ability to decompose a string into units suitable for
 //! substring matching. … Such a collation may cause the function to fail, or
@@ -115,32 +123,32 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use icu_collator::provider::{
-    Baked, CollationDataV1, CollationDataV1Marker, CollationDiacriticsV1Marker,
-    CollationMetadataV1Marker,
-};
-use icu_collator::{
-    AlternateHandling, Collator, CollatorOptions, Numeric, ResolvedCollatorOptions,
-};
-use icu_collections::char16trie::{Char16TrieIterator, TrieResult};
-use icu_normalizer::properties::CanonicalCombiningClassMap;
-use icu_normalizer::DecomposingNormalizer;
-use icu_provider::{DataLocale, DataPayload, DataProvider, DataRequest, KeyedDataMarker};
+use icu_collator::options::{AlternateHandling, ResolvedCollatorOptions};
+use icu_collator::preferences::CollationNumericOrdering;
+use icu_collator::provider::{CollationData, CollationJamo};
+use icu_collator::{Collator, CollatorBorrowed};
+use icu_collections::char16trie::Char16TrieCursor;
+use icu_normalizer::properties::{CanonicalCombiningClassMap, CanonicalCombiningClassMapBorrowed};
+use icu_normalizer::{DecomposingNormalizer, DecomposingNormalizerBorrowed};
+
+use super::Loaded;
 
 /// The work a search may do before it gives up with FOCH0004, in the units of
 /// `Search::charge`: the characters of each candidate compared, plus 8.
-/// Calibrated on the slowest inputs measured (long runs of Vietnamese
-/// vowels with two marks, chained contractions) so that a search gives up
-/// after at most about a second in a release build; ordinary text of
-/// 100,000 characters uses a small fraction of it.
+/// Calibrated with ICU4X 1.5 on the slowest inputs measured (long runs of
+/// Vietnamese vowels with two marks, chained contractions) so that a search
+/// gives up after at most about a second in a release build; ordinary text
+/// of 100,000 characters uses a small fraction of it.
 pub(super) const BUDGET: usize = 1 << 24;
 
 /// The character with the greatest primary weight (module docs).
 const SENTINEL: char = '\u{FFFF}';
 
-// The CE32 format (ICU4C `collation.h`; ICU4X 1.5 `elements.rs`, `Tag`): a
-// CE32 is special when its low byte is 0xC0 or more, and then its low four
-// bits are the tag.
+// The CE32 format (ICU4C `collation.h`; ICU4X 2.4 `elements.rs`, `Tag`,
+// unchanged since 1.5): a CE32 is special when its low byte is 0xC0 or more,
+// and then its low four bits are the tag; the index of an expansion,
+// contraction, prefix or digit entry is in bits 31..13, the length of an
+// expansion in bits 12..8.
 const SPECIAL_LOW_BYTE: u32 = 0xC0;
 /// "Fall back to the base collator": the tailoring has no entry.
 const FALLBACK_CE32: u32 = SPECIAL_LOW_BYTE;
@@ -153,15 +161,12 @@ const TAG_CONTRACTION: u32 = 9;
 const TAG_DIGIT: u32 = 10;
 const TAG_OFFSET: u32 = 14;
 const TAG_IMPLICIT: u32 = 15;
-/// `CollationMetadataV1` bit: the locale has its own tailoring data
-/// (ICU4X 1.5 `provider.rs`, `TAILORED_MASK`).
-const METADATA_TAILORED: u32 = 1 << 3;
-/// `CollationMetadataV1` bit: the locale has its own diacritics table
-/// (`TAILORED_DIACRITICS_MASK`).
-const METADATA_TAILORED_DIACRITICS: u32 = 1 << 4;
 /// The first combining diacritic ICU4X weighs from its diacritics table
 /// rather than from the trie (`COMBINING_DIACRITICS_BASE`).
 const DIACRITICS_BASE: u32 = 0x0300;
+/// The first conjoining jamo: ICU4X's jamo table holds the CE32s of
+/// U+1100..U+11FF (`HANGUL_L_BASE`).
+const JAMO_BASE: u32 = 0x1100;
 /// The most alternative paths followed through a contraction trie before a
 /// walk gives up and treats the rest of the string as dependent.
 const MAX_WALK_STATES: usize = 64;
@@ -174,8 +179,23 @@ fn tag(ce32: u32) -> u32 {
     ce32 & 0xF
 }
 
-/// A conjoining jamo: ICU4X reads these from its own jamo table, not from
-/// the trie, so the data here says nothing about them.
+/// The primary weights of a self-contained CE32 — a simple one, a long
+/// primary or a long secondary — which stands for one collation element;
+/// `None` for any other.
+fn self_contained_primaries(ce32: u32) -> Option<u32> {
+    if !is_special(ce32) {
+        return Some(u32::from(ce32 & 0xFFFF_0000 != 0));
+    }
+    match tag(ce32) {
+        TAG_LONG_PRIMARY => Some(1),
+        TAG_LONG_SECONDARY => Some(0),
+        _ => None,
+    }
+}
+
+/// A standalone conjoining jamo: ICU4X reads its CE32 from the jamo table and
+/// then treats it as any character (a contraction could start there), which
+/// the classification does not follow.
 fn is_jamo(c: char) -> bool {
     ('\u{1100}'..='\u{11FF}').contains(&c)
 }
@@ -184,22 +204,53 @@ fn is_hangul_syllable(c: char) -> bool {
     ('\u{AC00}'..='\u{D7A3}').contains(&c)
 }
 
-/// What the collation data of one collator says, loaded once per collator
+/// What one step of a walk through a contraction or prefix trie reached:
+/// ICU4X 2.4 reads a [`Char16TrieCursor`] by its `value()` and `is_empty()`
+/// after each step, and these are the four combinations (what ICU4X 1.5's
+/// `TrieResult` named, now deprecated).
+#[derive(Debug, PartialEq, Eq)]
+enum Reached {
+    /// No entry continues with the character: the walk is over.
+    Nothing,
+    /// Longer entries continue with it, none ends here.
+    Prefix,
+    /// An entry ends here and longer ones continue: its CE32.
+    Inner(u32),
+    /// An entry ends here and none continues: its CE32.
+    Last(u32),
+}
+
+/// Steps `cursor` with `c`.
+fn step(cursor: &mut Char16TrieCursor<'_>, c: char) -> Reached {
+    cursor.step(c);
+    // The trie stores CE32s as `i32` values: the cast restores the bits.
+    match (cursor.value(), cursor.is_empty()) {
+        (Some(value), true) => Reached::Last(value as u32),
+        (Some(value), false) => Reached::Inner(value as u32),
+        (None, true) => Reached::Nothing,
+        (None, false) => Reached::Prefix,
+    }
+}
+
+/// What the collation data of one collator says, prepared once per collator
 /// (`IcuCollation::search_data`).
 pub(super) struct SearchData {
-    root: DataPayload<CollationDataV1Marker>,
-    /// The locale's own data, when its metadata says it has some — the same
-    /// choice `Collator::try_new` makes.
-    tailoring: Option<DataPayload<CollationDataV1Marker>>,
+    root: &'static CollationData<'static>,
+    /// The locale's own data, when its metadata says it has some — what the
+    /// collator loaded.
+    tailoring: Option<&'static CollationData<'static>>,
+    /// The CE32s of the conjoining jamo, which ICU4X uses for the jamo of a
+    /// Hangul syllable whatever the tailoring.
+    jamo: &'static CollationJamo<'static>,
     /// Digits form numbers (`numeric=yes`).
     numeric: bool,
     /// `alternate=shifted`: variable primary weights drop out of W1, so a
     /// count of a character's primary weights is only an upper bound.
     shifted: bool,
     /// The same tailoring at primary strength without a case level (`P`).
-    primary: Collator,
-    nfd: DecomposingNormalizer,
-    ccc: CanonicalCombiningClassMap,
+    primary: CollatorBorrowed<'static>,
+    nfd: DecomposingNormalizerBorrowed<'static>,
+    ccc: CanonicalCombiningClassMapBorrowed<'static>,
     /// U+FFFF has its documented CE32 here, so the pruning may use it.
     sentinel: bool,
     /// The length of the diacritics table: ICU4X gives the combining
@@ -207,22 +258,6 @@ pub(super) struct SearchData {
     /// table and never looks them up in the trie (where the root data leaves
     /// them out: their trie value is the implicit tag).
     diacritics: u32,
-}
-
-fn load<M: KeyedDataMarker>(locale: &DataLocale) -> Option<DataPayload<M>>
-where
-    Baked: DataProvider<M>,
-{
-    DataProvider::<M>::load(
-        &Baked,
-        DataRequest {
-            locale,
-            metadata: Default::default(),
-        },
-    )
-    .ok()?
-    .take_payload()
-    .ok()
 }
 
 /// One character of a classified string.
@@ -255,37 +290,28 @@ enum Walked {
 }
 
 impl SearchData {
-    /// The data of the collator for `locale`; `primary` are its options with
-    /// primary strength and no case level, `full` the options the collator
-    /// resolved. `None` when the data cannot be loaded (never with compiled
-    /// data): the search then runs unpruned.
+    /// The data the collator `loaded`; `primary` is the collator `P` (the
+    /// same preferences and options at primary strength without a case
+    /// level), `full` the options the collator resolved. `None` when the
+    /// record lacks a table, or a table is not compiled data that lives for
+    /// the whole program (never with `Baked`): the search then runs unpruned.
     pub(super) fn new(
-        locale: &DataLocale,
-        primary: CollatorOptions,
+        loaded: &Loaded,
+        primary: CollatorBorrowed<'static>,
         full: ResolvedCollatorOptions,
     ) -> Option<Self> {
-        let metadata = load::<CollationMetadataV1Marker>(locale)?;
-        let tailoring = if metadata.get().bits & METADATA_TAILORED != 0 {
-            Some(load::<CollationDataV1Marker>(locale)?)
-        } else {
-            None
+        let tailoring = match &loaded.tailoring {
+            Some(found) => Some(found.data?),
+            None => None,
         };
-        let root_locale = DataLocale::default();
-        let diacritics_locale = if metadata.get().bits & METADATA_TAILORED_DIACRITICS != 0 {
-            locale
-        } else {
-            &root_locale
-        };
-        let diacritics = load::<CollationDiacriticsV1Marker>(diacritics_locale)?
-            .get()
-            .secondaries
-            .len() as u32;
+        let diacritics = loaded.diacritics.as_ref()?.data?.secondaries.len() as u32;
         let mut data = SearchData {
-            root: load::<CollationDataV1Marker>(&root_locale)?,
+            root: loaded.root?,
             tailoring,
-            numeric: full.numeric == Numeric::On,
+            jamo: loaded.jamo?,
+            numeric: full.numeric == CollationNumericOrdering::True,
             shifted: full.alternate_handling == AlternateHandling::Shifted,
-            primary: Collator::try_new(locale, primary).ok()?,
+            primary,
             nfd: DecomposingNormalizer::new_nfd(),
             ccc: CanonicalCombiningClassMap::new(),
             sentinel: false,
@@ -311,22 +337,21 @@ impl SearchData {
 
     /// The CE32 ICU4X starts from for `c`, and the data it belongs to: the
     /// tailoring's, or the root's when the tailoring has no entry.
-    fn ce32(&self, c: char) -> (u32, &CollationDataV1<'_>) {
-        if let Some(tailoring) = &self.tailoring {
-            let ce32 = tailoring.get().trie.get32(u32::from(c));
+    fn ce32(&self, c: char) -> (u32, &'static CollationData<'static>) {
+        if let Some(tailoring) = self.tailoring {
+            let ce32 = tailoring.trie.get32(u32::from(c));
             if ce32 != FALLBACK_CE32 {
-                return (ce32, tailoring.get());
+                return (ce32, tailoring);
             }
         }
-        let root = self.root.get();
-        (root.trie.get32(u32::from(c)), root)
+        (self.root.trie.get32(u32::from(c)), self.root)
     }
 
     /// The number of collation elements with a non-zero primary weight that
     /// `ce32` stands for, when it stands for a fixed list of them; `None` for
     /// a contraction, a prefix, a digit under `numeric=yes`, or anything else
     /// that depends on context.
-    fn primaries(&self, ce32: u32, data: &CollationDataV1<'_>) -> Option<u32> {
+    fn primaries(&self, ce32: u32, data: &CollationData<'_>) -> Option<u32> {
         if !is_special(ce32) {
             return Some(u32::from(ce32 & 0xFFFF_0000 != 0));
         }
@@ -335,19 +360,9 @@ impl SearchData {
         match tag(ce32) {
             TAG_LONG_PRIMARY | TAG_OFFSET | TAG_IMPLICIT => Some(1),
             TAG_LONG_SECONDARY => Some(0),
+            // Each element is a self-contained CE32.
             TAG_EXPANSION32 => (index..index + len).try_fold(0, |count, i| {
-                let element = data.ce32s.get(i)?;
-                // Each element is a self-contained CE32.
-                let one = if !is_special(element) {
-                    u32::from(element & 0xFFFF_0000 != 0)
-                } else {
-                    match tag(element) {
-                        TAG_LONG_PRIMARY => 1,
-                        TAG_LONG_SECONDARY => 0,
-                        _ => return None,
-                    }
-                };
-                Some(count + one)
+                Some(count + self_contained_primaries(data.ce32s.get(i)?)?)
             }),
             TAG_EXPANSION => (index..index + len).try_fold(0, |count, i| {
                 Some(count + u32::from(data.ces.get(i)? >> 32 != 0))
@@ -389,8 +404,18 @@ impl SearchData {
             };
         }
         let chars: Vec<char> = self.nfd.normalize_iter(std::iter::once(c)).collect();
-        let ccc = chars.iter().map(|&x| self.ccc.get(x).0).collect();
+        let ccc = chars.iter().map(|&x| self.ccc.get_u8(x)).collect();
         Decomposed { chars, ccc }
+    }
+
+    /// The primary weights of a jamo of a Hangul syllable: ICU4X takes its
+    /// CE32 from the jamo table and uses it as one self-contained collation
+    /// element (`to_ce_self_contained_or_gigo`; anything else would be
+    /// garbage, which the data does not have, and counts as not context-free
+    /// here).
+    fn jamo_primaries(&self, jamo: char) -> Option<u32> {
+        let index = u32::from(jamo).checked_sub(JAMO_BASE)?;
+        self_contained_primaries(self.jamo.ce32s.get(index as usize)?)
     }
 
     /// What the data says about each character of `s` (module docs).
@@ -418,11 +443,16 @@ impl SearchData {
             let d = &table[which[t]];
             let first = d.chars[0];
             if is_hangul_syllable(chars[t]) {
-                // Decomposed by ICU4X itself into two or three jamo with
-                // self-contained collation elements; only a following
-                // combining mark can reach the last of them.
+                // Decomposed by ICU4X itself into two or three jamo, each
+                // weighed from the jamo table whatever the tailoring; only a
+                // following combining mark can reach the last of them. It
+                // takes part in no prefix match (`mark_prefix_unmatchable`;
+                // see `prefix_zone`).
                 if t + 1 == n || units[t + 1].starter {
-                    units[t].primaries = Some(d.chars.len() as u32);
+                    units[t].primaries = d
+                        .chars
+                        .iter()
+                        .try_fold(0, |count, &jamo| Some(count + self.jamo_primaries(jamo)?));
                 }
                 continue;
             }
@@ -492,7 +522,7 @@ impl SearchData {
     fn contraction(
         &self,
         ce32: u32,
-        data: &CollationDataV1<'_>,
+        data: &CollationData<'_>,
         t: usize,
         table: &[Decomposed],
         which: &[usize],
@@ -527,10 +557,10 @@ impl SearchData {
                         alive.push(state.clone());
                     }
                     let mut state = state.clone();
-                    match state.next(c) {
-                        TrieResult::NoMatch => {}
-                        TrieResult::FinalValue(_) => reach = Some(position),
-                        TrieResult::NoValue | TrieResult::Intermediate(_) => {
+                    match step(&mut state, c) {
+                        Reached::Nothing => {}
+                        Reached::Last(_) => reach = Some(position),
+                        Reached::Prefix | Reached::Inner(_) => {
                             reach = Some(position);
                             alive.push(state);
                         }
@@ -551,7 +581,7 @@ impl SearchData {
             // A candidate may end here, followed by U+FFFF in the pruning.
             if states
                 .iter()
-                .any(|state| state.clone().next(SENTINEL) != TrieResult::NoMatch)
+                .any(|state| step(&mut state.clone(), SENTINEL) != Reached::Nothing)
             {
                 return Walked::Zone(n - 1);
             }
@@ -570,11 +600,9 @@ impl SearchData {
                 // starter with one combining mark followed by a starter.
                 if own.chars.len() == 2 && (t + 1 == n || units[t + 1].starter) {
                     let mut state = trie;
-                    match state.next(own.chars[1]) {
-                        TrieResult::FinalValue(value) | TrieResult::Intermediate(value) => {
-                            Walked::Joined(value as u32)
-                        }
-                        TrieResult::NoValue | TrieResult::NoMatch => Walked::Default(default),
+                    match step(&mut state, own.chars[1]) {
+                        Reached::Last(value) | Reached::Inner(value) => Walked::Joined(value),
+                        Reached::Prefix | Reached::Nothing => Walked::Default(default),
                     }
                 } else {
                     Walked::Zone(t)
@@ -596,10 +624,19 @@ impl SearchData {
     /// that no such character continues ends the match, and what came before
     /// it plays no part. The CE32 the match arrives at could in principle be a
     /// contraction over what follows.
+    ///
+    /// Two starters do not push: a Hangul syllable, and a starter whose own
+    /// combining mark ICU4X weighs from the table in its fast path (`é`
+    /// followed by a starter). ICU4X 2.4 overwrites the latest value with
+    /// U+FFFF for them as for a table diacritic (`mark_prefix_unmatchable`),
+    /// and the value behind it is then older than the pushing positions
+    /// below say. That can only matter to a match whose first step U+FFFF
+    /// continues — the data has none ("nothing can tailor to them", module
+    /// docs) — and for one the whole string is dependent.
     fn prefix_zone(
         &self,
         ce32: u32,
-        data: &CollationDataV1<'_>,
+        data: &CollationData<'_>,
         t: usize,
         table: &[Decomposed],
         which: &[usize],
@@ -621,19 +658,22 @@ impl SearchData {
         let Some((default, trie)) = default_and_trie(data, (ce32 >> 13) as usize) else {
             return (0, n - 1);
         };
+        if step(&mut trie.clone(), SENTINEL) != Reached::Nothing {
+            return (0, n - 1);
+        }
         let mut values = vec![default];
         let mut from = t;
         let mut survivors = Vec::new();
         for c in seen(nearest) {
             let mut state = trie.clone();
-            match state.next(c) {
-                TrieResult::NoMatch => continue,
-                TrieResult::FinalValue(value) => values.push(value as u32),
-                TrieResult::Intermediate(value) => {
-                    values.push(value as u32);
+            match step(&mut state, c) {
+                Reached::Nothing => continue,
+                Reached::Last(value) => values.push(value),
+                Reached::Inner(value) => {
+                    values.push(value);
                     survivors.push(state);
                 }
-                TrieResult::NoValue => survivors.push(state),
+                Reached::Prefix => survivors.push(state),
             }
             from = nearest.unwrap_or(0);
         }
@@ -641,12 +681,10 @@ impl SearchData {
         for state in survivors {
             for &c in &second {
                 let mut deeper = state.clone();
-                match deeper.next(c) {
-                    TrieResult::NoMatch => continue,
-                    TrieResult::FinalValue(value) | TrieResult::Intermediate(value) => {
-                        values.push(value as u32)
-                    }
-                    TrieResult::NoValue => {}
+                match step(&mut deeper, c) {
+                    Reached::Nothing => continue,
+                    Reached::Last(value) | Reached::Inner(value) => values.push(value),
+                    Reached::Prefix => {}
                 }
                 from = before.unwrap_or(0);
             }
@@ -659,17 +697,18 @@ impl SearchData {
 }
 
 /// The default CE32 and the trie of a contraction or prefix entry
-/// (`CollationDataV1::get_default_and_trie` in ICU4X 1.5).
+/// (`CollationData::get_default_and_trie` in ICU4X 2.4, the same layout as
+/// in 1.5: the two halves of the default, then the trie).
 fn default_and_trie<'d>(
-    data: &'d CollationDataV1<'_>,
+    data: &'d CollationData<'_>,
     index: usize,
-) -> Option<(u32, Char16TrieIterator<'d>)> {
+) -> Option<(u32, Char16TrieCursor<'d>)> {
     let high = data.contexts.get(index)?;
     let low = data.contexts.get(index + 1)?;
     let trie = data.contexts.get_subslice(index + 2..data.contexts.len())?;
     Some((
         (u32::from(high) << 16) | u32::from(low),
-        Char16TrieIterator::new(trie),
+        Char16TrieCursor::new(trie),
     ))
 }
 
@@ -680,7 +719,7 @@ pub(super) struct Exhausted;
 /// One substring search: the full collator, the data (when it could be
 /// loaded), and the budget left.
 pub(super) struct Search<'a> {
-    full: &'a Collator,
+    full: CollatorBorrowed<'a>,
     data: Option<&'a SearchData>,
     budget: Cell<usize>,
 }
@@ -688,16 +727,17 @@ pub(super) struct Search<'a> {
 impl<'a> Search<'a> {
     pub(super) fn new(full: &'a Collator, data: Option<&'a SearchData>, budget: usize) -> Self {
         Search {
-            full,
+            full: full.as_borrowed(),
             data,
             budget: Cell::new(budget),
         }
     }
 
     /// Charges a comparison of a candidate of `chars` characters with the
-    /// needle: its length and a constant. ICU4X decodes both strings in step,
-    /// character by character, and stops at the first primary difference, so
-    /// it reads about as much of the needle as of the candidate — charging
+    /// needle: its length and a constant. ICU4X skips a byte-identical
+    /// prefix, then decodes both strings in step, character by character, and
+    /// stops at the first primary difference, so it reads about as much of
+    /// the needle as of the candidate — charging
     /// the needle's own length would overcharge every short candidate of a
     /// long needle, though that comparison stops at once.
     fn charge(&self, chars: usize) -> Result<(), Exhausted> {
@@ -714,7 +754,7 @@ impl<'a> Search<'a> {
     /// and `needle` equal.
     fn equal(&self, candidate: &str, chars: usize, needle: &str) -> Result<bool, Exhausted> {
         self.charge(chars)?;
-        Ok(candidate == needle || self.full.compare(candidate, needle) == Ordering::Equal)
+        Ok(self.full.compare(candidate, needle) == Ordering::Equal)
     }
 
     /// `P`'s order of `candidate` and `needle`: their W1 compared.

@@ -51,7 +51,7 @@ fn run(args: &[String]) -> Result<(), Failure> {
         eprintln!("warning: the stylesheet runs with XSLT 1.0 behaviour (version=\"1.0\")");
     }
 
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         base_output_uri: Some(format!("{}/", path_to_uri(&std::env::current_dir()?))),
         ..TransformOptions::default()

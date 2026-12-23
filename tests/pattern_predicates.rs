@@ -18,8 +18,8 @@
 
 mod common;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::{Compiler, TransformOptions, XsltError, XsltFunctions};
 
@@ -70,7 +70,7 @@ fn run_with(main: &str, source: &str, strict: bool) -> Result<String, XsltError>
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///predicates/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let options = TransformOptions {
             strict_recoverable: strict,
             ..TransformOptions::default()

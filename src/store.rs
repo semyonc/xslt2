@@ -7,7 +7,7 @@
 //! themselves need stable addresses — a growable container that moves its
 //! values cannot hand out `&'t` borrows. The store therefore moves every
 //! finished document into the transformation arena
-//! ([`bumpalo::Bump::alloc`]) and keeps only the resulting `&'t` reference in
+//! ([`Arena::keep`]), which owns it, and keeps only the resulting `&'t` reference in
 //! its slot map. [`DocumentStore::navigator`] borrows `'t`, not `&self`, which
 //! is what lets a caller keep a navigator across later loads.
 //!
@@ -20,6 +20,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::error::{codes, XsltError};
 use bumpalo::Bump;
+
+use crate::arena::Arena;
 use slotmap::{new_key_type, SlotMap};
 use xsd_schema::document::{BufferDocNavigator, BufferDocument};
 use xsd_schema::namespace::NameTable;
@@ -74,11 +76,11 @@ pub(crate) struct StoredDocument<'t> {
 /// `document()` return for that URI.
 ///
 /// The arena and the name table are the transformation's, borrowed: one
-/// `NameTable` serves every document of the transformation, and one `Bump`
+/// `NameTable` serves every document of the transformation, and one [`Arena`]
 /// holds the nodes *and* the document structs, so a document keeps its
 /// address while more are loaded.
 pub struct DocumentStore<'t> {
-    arena: &'t Bump,
+    arena: &'t Arena<'t>,
     names: &'t NameTable,
     /// The schema set of a schema-aware transformation, which
     /// every tree built for it is built with ([`schema_set`](Self::schema_set)).
@@ -112,7 +114,7 @@ impl std::fmt::Debug for DocumentStore<'_> {
 
 impl<'t> DocumentStore<'t> {
     /// A store over the transformation's arena and name table.
-    pub(crate) fn new(arena: &'t Bump, names: &'t NameTable) -> Self {
+    pub(crate) fn new(arena: &'t Arena<'t>, names: &'t NameTable) -> Self {
         Self {
             arena,
             names,
@@ -126,9 +128,16 @@ impl<'t> DocumentStore<'t> {
         }
     }
 
-    /// The arena every document of this transformation is built in.
+    /// Where the nodes and the text of every document of this transformation are: the
+    /// [`Bump`](Arena::bump) of its [`Arena`].
     pub fn arena(&self) -> &'t Bump {
-        self.arena
+        self.arena.bump()
+    }
+
+    /// Gives a finished tree to the transformation's arena, which owns it from here on, without
+    /// registering it.
+    pub(crate) fn keep(&self, doc: BufferDocument<'t>) -> &'t BufferDocument<'t> {
+        self.arena.keep(doc)
     }
 
     /// The one name table shared by every document of this transformation.
@@ -167,15 +176,18 @@ impl<'t> DocumentStore<'t> {
     /// fixed for `'t`; the slot map only ever holds the reference, so growth
     /// never moves a document.
     ///
-    /// `Bump` does not run destructors, so the `Vec`/`HashMap` members of
-    /// `BufferDocument` are never freed. That is acceptable for an arena that
-    /// lives as long as a transformation, and is the cost of the `&'t` shape.
+    /// The arena drops the document when it is dropped itself, and with it the
+    /// tables a `BufferDocument` has on the heap.
     pub fn insert(&mut self, doc: BufferDocument<'t>, uri: Option<&str>) -> DocId {
-        let doc: &'t BufferDocument<'t> = self.arena.alloc(doc);
+        let doc = self.arena.keep(doc);
         self.insert_ref(doc, uri)
     }
 
-    /// Registers a document that is **already** allocated in the arena.
+    /// Registers a document that something else owns, for as long as the arena lives.
+    ///
+    /// A host uses [`insert`](Self::insert), which takes the document over. Do not put one in the
+    /// [`Bump`](Self::arena) with [`Bump::alloc`] to get the reference: a `Bump` runs no
+    /// destructor, and the tables the document has on the heap would never be freed.
     ///
     /// The admission path of a source document parses, then rebuilds the tree
     /// without its stripped whitespace (§4.4), and only the survivor is
@@ -235,25 +247,26 @@ impl<'t> DocumentStore<'t> {
         xml: &str,
         base_uri: Option<&str>,
     ) -> Result<&'t BufferDocument<'t>, XsltError> {
-        let mut doc = BufferDocument::from_reader_default(xml.as_bytes(), self.arena, self.names)
-            .map_err(|e| {
-            XsltError::new(
-                codes::XTDE1170,
-                match base_uri {
-                    Some(uri) => format!("could not read the document {uri:?}: {e}"),
-                    None => format!("could not read a document: {e}"),
-                },
-            )
-        })?;
+        let mut doc =
+            BufferDocument::from_reader_default(xml.as_bytes(), self.arena.bump(), self.names)
+                .map_err(|e| {
+                    XsltError::new(
+                        codes::XTDE1170,
+                        match base_uri {
+                            Some(uri) => format!("could not read the document {uri:?}: {e}"),
+                            None => format!("could not read a document: {e}"),
+                        },
+                    )
+                })?;
         if let Some(uri) = base_uri {
-            doc.set_document_base_uri(Some(self.arena.alloc_str(uri)));
+            doc.set_document_base_uri(Some(self.arena.bump().alloc_str(uri)));
         }
-        Ok(self.arena.alloc(doc))
+        Ok(self.arena.keep(doc))
     }
 
     /// Interns `uri` in the arena, for a caller that needs a `&'t str`.
     pub(crate) fn intern_uri(&self, uri: &str) -> &'t str {
-        self.arena.alloc_str(uri)
+        self.arena.bump().alloc_str(uri)
     }
 
     /// The text [`register_source`](Self::register_source) recorded for `uri`.
@@ -383,16 +396,20 @@ impl<'t> DocumentStore<'t> {
     /// process-wide serial, marked `u`; such an id is unique but **not**
     /// reproducible.
     pub(crate) fn generate_id(&self, nav: &BufferDocNavigator<'t>) -> String {
-        let doc = match self.ordinal_of(nav) {
-            Some(ordinal) => format!("d{ordinal}"),
-            None => format!("u{}", nav.document().serial()),
-        };
+        use std::fmt::Write as _;
         let node = nav.current_ref();
-        match nav.node_type() {
-            // `local_name()` of a namespace node is its prefix.
-            DomNodeType::Namespace => format!("{doc}n{node}ns{}", nav.local_name()),
-            _ => format!("{doc}n{node}"),
+        // One string, written once; writing to a `String` cannot fail.
+        let mut id = String::with_capacity(16);
+        let _ = match self.ordinal_of(nav) {
+            Some(ordinal) => write!(id, "d{ordinal}n{node}"),
+            None => write!(id, "u{}n{node}", nav.document().serial()),
+        };
+        // `local_name()` of a namespace node is its prefix.
+        if nav.node_type() == DomNodeType::Namespace {
+            id.push_str("ns");
+            id.push_str(nav.local_name());
         }
+        id
     }
 }
 

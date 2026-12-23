@@ -39,16 +39,16 @@
 //!
 //! The UCA collations of F&O 3.1 §5.3.3
 //! (`http://www.w3.org/2013/collation/UCA?…`) need the Unicode Collation
-//! Algorithm and CLDR locale data, which this crate takes from ICU4X 1.5
+//! Algorithm and CLDR locale data, which this crate takes from ICU4X 2.4
 //! (`icu_collator`) behind the **off-by-default** `icu-collation` feature.
 //! With it:
 //!
 //! * the registry also recognizes the UCA collation URIs, with the parameters
 //!   `fallback`, `lang` (with its `-u-` collation keywords), `version` (up to
-//!   the data's UCA 15.1.0), `strength`, `maxVariable`, `alternate`
+//!   the data's UCA 18.0.0), `strength`, `maxVariable`, `alternate`
 //!   (`blanked` as UTS #10's shifted-at-tertiary), `backwards`,
 //!   `normalization`, `caseLevel`, `caseFirst` and `numeric`, separated by `;`
-//!   or `&` (`reorder` is not available in ICU4X 1.5: ignored unless the URI
+//!   or `&` (`reorder` is not available in ICU4X 2.4: ignored unless the URI
 //!   says `fallback=no`, which makes the URI unrecognized);
 //! * `xsl:sort` with `lang` and/or `case-order` and no `collation` sorts with a
 //!   locale-tailored UCA collation instead of the built-in algorithm above.
@@ -58,15 +58,16 @@
 //! tertiary level (Thai is `alternate=shifted`), `UCA?lang=fr-CA` compares
 //! accents backwards, `UCA?lang=da` puts upper case first.
 //!
-//! ICU4X 1.5 compares strings but exposes no collation elements, so the
+//! ICU4X 2.4 compares strings but exposes no collation elements, so the
 //! substring functions (`contains()`, `starts-with()`, `ends-with()`,
 //! `substring-before()`, `substring-after()`) match **collation-equal
 //! substrings cut at character boundaries** under a UCA collation — the
 //! leftmost minimal match of F&O 2.0 §7.5 / UTS #10, where contractions can be
 //! split and expansions cannot — and give up with FOCH0004 after a work budget
-//! of about a second on pathological input. It has no sort key either, so
-//! `xsl:key` and `group-by` use an index ordered by `compare`, and `=`,
-//! `distinct-values()` and `index-of()` compare its strings pairwise.
+//! of about a second on pathological input. The sort keys ICU4X 2.4 can write
+//! are not used, so `xsl:key` and `group-by` use an index ordered by
+//! `compare`, and `=`, `distinct-values()` and `index-of()` compare its
+//! strings pairwise.
 //!
 //! **Enabling the feature changes results.** `xsl:sort lang="…"` and
 //! `case-order` without a `collation` attribute sort with the UCA instead of

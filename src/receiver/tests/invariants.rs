@@ -8,7 +8,7 @@
 
 use std::cell::RefCell;
 
-use bumpalo::Bump;
+use crate::Arena;
 use pretty_assertions::assert_eq;
 use xsd_schema::document::{
     serialize, BufferDocument, BufferDocumentOptions, DocumentKind, NodeSchemaBinding,
@@ -34,7 +34,7 @@ const SOURCE: &str = concat!(
 );
 
 /// A store over a caller-owned arena and name table.
-fn store<'t>(arena: &'t Bump, names: &'t NameTable) -> RefCell<DocumentStore<'t>> {
+fn store<'t>(arena: &'t Arena<'t>, names: &'t NameTable) -> RefCell<DocumentStore<'t>> {
     RefCell::new(DocumentStore::new(arena, names))
 }
 
@@ -84,14 +84,14 @@ fn play(pipe: &mut dyn Ops) -> Result<(), crate::XsltError> {
 /// materialized result tree, byte for byte, and both raise the same error codes.
 #[test]
 fn direct_serialization_equals_materialized_serialization() {
-    let arena = Bump::new();
+    let arena = Arena::new();
     let names = NameTable::new();
 
     let mut direct = ComplexContentNormalizer::new(EventSerializer::new());
     play(&mut direct).expect("direct");
     let direct = direct.into_inner().into_string();
 
-    let builder = ResultBuilder::new(&arena, &names, None).expect("builder");
+    let builder = ResultBuilder::new(arena.bump(), &names, None).expect("builder");
     let mut tree = ComplexContentNormalizer::new(builder);
     play(&mut tree).expect("tree");
     let doc = tree.into_inner().finish().expect("finish");
@@ -128,7 +128,7 @@ fn direct_serialization_equals_materialized_serialization() {
     let mut direct = ComplexContentNormalizer::new(EventSerializer::new());
     copy_into(&mut direct, &kid);
     let direct = direct.into_inner().into_string();
-    let builder = ResultBuilder::new(&arena, &names2, None).expect("builder");
+    let builder = ResultBuilder::new(arena.bump(), &names2, None).expect("builder");
     let mut tree = ComplexContentNormalizer::new(builder);
     copy_into(&mut tree, &kid);
     let doc = tree.into_inner().finish().expect("finish");
@@ -146,7 +146,7 @@ fn direct_serialization_equals_materialized_serialization() {
     for (name, script) in error_scripts() {
         let mut direct = ComplexContentNormalizer::new(EventSerializer::new());
         let direct_err = script(&mut direct).expect_err(name);
-        let builder = ResultBuilder::new(&arena, &names, None).expect("builder");
+        let builder = ResultBuilder::new(arena.bump(), &names, None).expect("builder");
         let mut tree = ComplexContentNormalizer::new(builder);
         let tree_err = script(&mut tree).expect_err(name);
         assert_eq!(direct_err.code, tree_err.code, "{name}: same code");
@@ -263,10 +263,10 @@ fn nillable_schema() -> SchemaSet {
 #[test]
 fn typed_copy_preserves_or_strips_the_psvi_state() {
     let schema_set = nillable_schema();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let source = xsd_schema::document::build_typed_document(
         NILLED_XML.as_bytes(),
-        &arena,
+        arena.bump(),
         &schema_set,
         BufferDocumentOptions::default(),
     )
@@ -328,13 +328,13 @@ fn typed_copy_preserves_or_strips_the_psvi_state() {
 }
 
 fn copy_through<'a>(
-    arena: &'a Bump,
+    arena: &'a Arena<'a>,
     schema_set: &'a SchemaSet,
     node: &Nav<'a>,
     annotations: Annotations,
 ) -> BufferDocument<'a> {
     let builder = ResultBuilder::with_options(
-        arena,
+        arena.bump(),
         &schema_set.name_table,
         Some(schema_set),
         BufferDocumentOptions::default(),
@@ -350,9 +350,9 @@ fn copy_through<'a>(
 /// A `DocumentKind::Full` document accepts several element children.
 #[test]
 fn full_document_accepts_several_element_children() {
-    let arena = Bump::new();
+    let arena = Arena::new();
     let names = NameTable::new();
-    let builder = ResultBuilder::new(&arena, &names, None).expect("builder");
+    let builder = ResultBuilder::new(arena.bump(), &names, None).expect("builder");
     let mut pipe = ComplexContentNormalizer::new(builder);
     pipe.start_document().unwrap();
     for name in ["one", "two", "three"] {
@@ -394,7 +394,7 @@ fn full_document_accepts_several_element_children() {
 /// with `as` has no parent).
 #[test]
 fn a_constructed_node_in_a_sequence_is_parentless() {
-    let arena = Bump::new();
+    let arena = Arena::new();
     let names = NameTable::new();
     let docs = store(&arena, &names);
     let mut collector = SequenceCollector::new(&docs);
@@ -571,7 +571,7 @@ fn normalizer_rules_5_7_1() {
 /// sequence containing each of its children, in document order."
 #[test]
 fn document_node_in_content_contributes_its_children() {
-    let arena = Bump::new();
+    let arena = Arena::new();
     let names = NameTable::new();
     let docs = store(&arena, &names);
     let id = docs
@@ -599,7 +599,7 @@ fn document_node_in_content_contributes_its_children() {
 /// `SequenceCollector` keeps an existing node by reference.
 #[test]
 fn sequence_collector_keeps_identity_and_builds_parentless_nodes() {
-    let arena = Bump::new();
+    let arena = Arena::new();
     let names = NameTable::new();
     let docs = store(&arena, &names);
     let id = docs
@@ -645,7 +645,7 @@ fn sequence_collector_keeps_identity_and_builds_parentless_nodes() {
 /// element, not only the declarations written on it.
 #[test]
 fn deep_copy_of_a_namespaced_subtree_is_self_contained() {
-    let arena = Bump::new();
+    let arena = Arena::new();
     let names = NameTable::new();
     let docs = store(&arena, &names);
     let id = docs

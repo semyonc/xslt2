@@ -13,8 +13,8 @@
 //! `RECURSION_DEPTH` and `RECURSION_STACK` to repeat the measurement.
 mod common;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 use xslt2::{Compiler, TransformOptions, XsltFunctions};
 
 fn run(depth: u64) -> Result<String, xslt2::XsltError> {
@@ -36,7 +36,7 @@ fn run(depth: u64) -> Result<String, xslt2::XsltError> {
     let names = NameTable::new();
     let functions = XsltFunctions::new();
     let compiled = Compiler::new(&names, &functions).compile_str(&s, "urn:recursion")?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     let outcome = run.transform_source("urn:in", "<doc/>")?;
     compiled.serialize_primary(&outcome).map(common::body)
@@ -63,4 +63,40 @@ fn measure() {
     let serialized = out.expect("a recursion of this depth fits on the stack");
     assert_eq!(serialized, "<out><bottom/></out>");
     println!("recursion depth {target} on a {stack}-byte stack: ok");
+}
+
+/// Recursion through a template body in which instructions nest deeply: every
+/// level of the nesting costs the evaluator's stack frame, so no instruction
+/// may put its own values on that one.
+#[test]
+fn a_deeply_nested_body_recurses() {
+    const NESTED: usize = 23;
+    // A debug build's frames are several times larger.
+    let depth = if cfg!(debug_assertions) { 100 } else { 2_000 };
+    let sheet = format!(
+        r#"<xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:template match="/"><out><xsl:call-template name="down">
+               <xsl:with-param name="n" select="{depth}"/></xsl:call-template></out></xsl:template>
+             <xsl:template name="down"><xsl:param name="n"/><xsl:if test="$n > 0">{}<xsl:call-template
+               name="down"><xsl:with-param name="n" select="$n - 1"/></xsl:call-template>{}</xsl:if>
+             </xsl:template>
+           </xsl:stylesheet>"#,
+        "<e>".repeat(NESTED),
+        "</e>".repeat(NESTED),
+    );
+    let elements = xslt2::run_on_large_stack(xslt2::DEFAULT_STACK_SIZE, move || {
+        let names = NameTable::new();
+        let functions = XsltFunctions::new();
+        let compiled = Compiler::new(&names, &functions)
+            .compile_str(&sheet, "urn:nested")
+            .expect("compile");
+        let arena = Arena::new();
+        let run = compiled.transformation(&arena, TransformOptions::default());
+        let outcome = run
+            .transform_source("urn:in", "<doc/>")
+            .expect("a recursion of this depth fits on the stack");
+        let text = compiled.serialize_primary(&outcome).expect("serialize");
+        text.matches("<e>").count() + text.matches("<e/>").count()
+    });
+    assert_eq!(elements, depth * NESTED);
 }

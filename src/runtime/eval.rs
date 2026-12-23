@@ -1,6 +1,8 @@
 //! Evaluating the instruction tree (§11): one `match` over
 //! [`InstructionKind`], pushing into a [`Receiver`].
 
+use std::borrow::Cow;
+
 use xsd_schema::navigator::{DomNavigator, DomNodeType, NamespaceAxisScope};
 use xsd_schema::xpath::functions::XPathValue;
 use xsd_schema::xpath::XmlItem;
@@ -14,7 +16,7 @@ use crate::model::*;
 use crate::names::{is_ncname, lexical_qname, QName, XML_NS};
 use crate::receiver::{
     namespace_nodes_of, Boundary, CopyNamespaces, CopyValidation, Name, Nav, Receiver,
-    SequenceCollector, TemporaryOutputState,
+    TemporaryOutputState,
 };
 use crate::stylesheet::attr_ns;
 use crate::whitespace;
@@ -35,6 +37,42 @@ impl<'a, 't> Transformation<'a, 't> {
         Ok(())
     }
 
+    /// The value of a sequence constructor evaluated as a sequence (§5.7: the
+    /// "result sequence"), for a construct with an `as` attribute or a
+    /// stylesheet function.
+    ///
+    /// A constructor that is one `xsl:sequence select` has the value of the
+    /// `select` (§11.9.1: "The items in the sequence that results from
+    /// evaluating the select expression are added to the result sequence"):
+    /// it is evaluated as [`Self::eval`] would — after the stack guard, an
+    /// error without a location taking the instruction's — without a
+    /// collector.
+    pub(super) fn sequence_value(
+        &self,
+        body: &Body,
+        frame: &mut Frame<'t>,
+        cx: &XsltContext<'t>,
+    ) -> Result<XPathValue<Nav<'t>>, XsltError> {
+        if let [instruction] = body.0.as_slice() {
+            if let InstructionKind::Sequence { select: Some(id) } = &instruction.kind {
+                return match self
+                    .check_stack()
+                    .and_then(|()| self.eval_expr(*id, frame, cx))
+                {
+                    // The form a collector's result has: one item is an item.
+                    Ok(XPathValue::Sequence(items)) if items.len() < 2 => {
+                        Ok(XPathValue::from_sequence(items))
+                    }
+                    Ok(value) => Ok(value),
+                    Err(e) => Err(e.or_location(&instruction.location(self.sheet))),
+                };
+            }
+        }
+        let mut collector = self.collector();
+        self.eval_body(body, frame, cx, &mut collector)?;
+        Ok(XPathValue::from_sequence(collector.into_items()))
+    }
+
     /// Evaluates one instruction, after the stack guard
     /// (`TransformOptions::stack_limit`): instructions nest on the host stack
     /// — a literal result element's content, an `xsl:if` body, an
@@ -51,6 +89,166 @@ impl<'a, 't> Transformation<'a, 't> {
         self.check_stack()
             .and_then(|()| self.eval_inner(instruction, frame, cx, out))
             .map_err(|e| e.or_location(&instruction.location(self.sheet)))
+    }
+
+    /// The instructions whose value is simple content (§5.7.2): `xsl:value-of`,
+    /// `xsl:attribute`, `xsl:namespace`, `xsl:comment` and
+    /// `xsl:processing-instruction`. Out of line, so that their locals and the
+    /// `simple_content` calls do not enlarge the frame of
+    /// [`Self::eval_inner`], which every level of a recursion through
+    /// instructions holds on the host stack (the depth the stack guard allows
+    /// depends on it).
+    #[inline(never)]
+    fn simple_content_instruction(
+        &self,
+        instruction: &Instruction,
+        frame: &mut Frame<'t>,
+        cx: &XsltContext<'t>,
+        out: &mut dyn Receiver<'t>,
+    ) -> Result<(), XsltError> {
+        match &instruction.kind {
+            InstructionKind::ValueOf {
+                value,
+                separator,
+                first_item_only,
+                disable_output_escaping,
+            } => {
+                let separator = match separator {
+                    Some(avt) => Some(self.avt_text(avt, frame, cx)?),
+                    None => None,
+                };
+                self.simple_content(
+                    value,
+                    separator.as_deref(),
+                    frame,
+                    cx,
+                    *first_item_only,
+                    SimpleDefault::of(value),
+                    |text| out.text(text, *disable_output_escaping),
+                )
+            }
+
+            InstructionKind::Attribute {
+                name,
+                namespace,
+                separator,
+                validation,
+                value,
+            } => {
+                let lexical = self.avt(name, frame, cx)?;
+                let (prefix, local) =
+                    lexical_qname(whitespace::trim(&lexical)).ok_or_else(|| {
+                        XsltError::new(
+                            codes::XTDE0850,
+                            format!("{lexical:?} is not a lexical QName"),
+                        )
+                    })?;
+                if namespace.is_none() && whitespace::trim(&lexical) == "xmlns" {
+                    return Err(XsltError::new(
+                        codes::XTDE0855,
+                        "an attribute may not be named xmlns",
+                    ));
+                }
+                let uri = match namespace {
+                    Some(avt) => {
+                        let uri = self.avt(avt, frame, cx)?;
+                        check_namespace_uri(&uri, codes::XTDE0865, self.xsd11())?;
+                        uri
+                    }
+                    None if prefix.is_empty() => String::new(),
+                    None => self.static_prefix(instruction, prefix).ok_or_else(|| {
+                        XsltError::new(
+                            codes::XTDE0860,
+                            format!("the prefix {prefix:?} of {lexical:?} is not in scope"),
+                        )
+                    })?,
+                };
+                let separator = match separator {
+                    Some(avt) => Some(self.avt_text(avt, frame, cx)?),
+                    None => None,
+                };
+                let prefix = if uri.is_empty() { "" } else { prefix };
+                let name = Name::qualified(prefix, local, &uri);
+                let text = self.simple_content(
+                    value,
+                    separator.as_deref(),
+                    frame,
+                    cx,
+                    false,
+                    SimpleDefault::of(value),
+                    |text| Ok(constructed_attribute_value(&name, text.into()).into_owned()),
+                )?;
+                let (text, binding) = self.validate_attribute(validation, &name, text)?;
+                out.attribute(&name, &text, binding)
+            }
+
+            InstructionKind::Namespace { name, value } => {
+                let prefix = self.avt(name, frame, cx)?;
+                let prefix = whitespace::trim(&prefix);
+                if prefix == "xmlns" || (!prefix.is_empty() && !is_ncname(prefix)) {
+                    return Err(XsltError::new(
+                        codes::XTDE0920,
+                        format!("{prefix:?} is not a namespace prefix"),
+                    ));
+                }
+                let uri = self.simple_content(
+                    value,
+                    None,
+                    frame,
+                    cx,
+                    false,
+                    SimpleDefault::Space,
+                    |uri| Ok(uri.to_string()),
+                )?;
+                if uri.is_empty() {
+                    return Err(XsltError::new(
+                        codes::XTDE0930,
+                        "xsl:namespace must not produce a zero-length namespace URI",
+                    ));
+                }
+                check_namespace_uri(&uri, codes::XTDE0905, self.xsd11())?;
+                if (prefix == "xml") != (uri == XML_NS) {
+                    return Err(XsltError::new(
+                        codes::XTDE0925,
+                        "the prefix xml may only be bound to the XML namespace, and vice versa",
+                    ));
+                }
+                out.namespace(prefix, &uri)
+            }
+
+            InstructionKind::Comment { value } => self.simple_content(
+                value,
+                None,
+                frame,
+                cx,
+                false,
+                SimpleDefault::Space,
+                |text| out.comment(&repair_comment(text)),
+            ),
+
+            InstructionKind::ProcessingInstruction { name, value } => {
+                let target = self.avt(name, frame, cx)?;
+                let target = whitespace::trim(&target);
+                if !is_ncname(target) || target.eq_ignore_ascii_case("xml") {
+                    return Err(XsltError::new(
+                        codes::XTDE0890,
+                        format!("{target:?} is not a processing-instruction target"),
+                    ));
+                }
+                self.simple_content(
+                    value,
+                    None,
+                    frame,
+                    cx,
+                    false,
+                    SimpleDefault::Space,
+                    |text| out.pi(target, &repair_pi_data(whitespace::trim_start(text))),
+                )
+            }
+            _ => Err(XsltError::internal(
+                "simple_content_instruction called for another instruction",
+            )),
+        }
     }
 
     fn eval_inner(
@@ -71,25 +269,12 @@ impl<'a, 't> Transformation<'a, 't> {
                 disable_output_escaping,
             } => out.text(text, *disable_output_escaping),
 
-            InstructionKind::ValueOf {
-                value,
-                separator,
-                first_item_only,
-                disable_output_escaping,
-            } => {
-                let separator = match separator {
-                    Some(avt) => Some(self.avt(avt, frame, cx)?),
-                    None => None,
-                };
-                let text = self.simple_content(
-                    value,
-                    separator,
-                    frame,
-                    cx,
-                    *first_item_only,
-                    SimpleDefault::of(value),
-                )?;
-                out.text(&text, *disable_output_escaping)
+            InstructionKind::ValueOf { .. }
+            | InstructionKind::Attribute { .. }
+            | InstructionKind::Namespace { .. }
+            | InstructionKind::Comment { .. }
+            | InstructionKind::ProcessingInstruction { .. } => {
+                self.simple_content_instruction(instruction, frame, cx, out)
             }
 
             InstructionKind::Sequence { select } => {
@@ -128,15 +313,14 @@ impl<'a, 't> Transformation<'a, 't> {
                 // to be processed in sorted order"; the focus of the body is
                 // then the position in the *sorted* sequence.
                 let items = self.sort_sequence(items, sort, frame, cx)?;
-                let size = items.len();
+                // §5.4: the focus is replaced and the frame is the same, but
+                // "when an xsl:for-each … instruction is evaluated … the
+                // current template rule becomes null for the evaluation of
+                // that instruction", so an xsl:next-match inside one is
+                // XTDE0560.
+                let mut inner = cx.for_selection(cx.mode.clone(), None, items.len());
                 for (index, item) in items.into_iter().enumerate() {
-                    // §5.4: the focus is replaced and the frame is the same,
-                    // but "when an xsl:for-each … instruction is evaluated …
-                    // the current template rule becomes null for the
-                    // evaluation of that instruction", so an xsl:next-match
-                    // inside one is XTDE0560.
-                    let mut inner = cx.with_focus(item, index + 1, size);
-                    inner.current_rule = None;
+                    inner.set_focus(item, index + 1);
                     self.eval_body(body, frame, &inner, out)?;
                 }
                 Ok(())
@@ -154,23 +338,18 @@ impl<'a, 't> Transformation<'a, 't> {
             // result of sorting its initial sequence using its contained sort
             // key specification."
             InstructionKind::PerformSort { select, sort, body } => {
-                let (items, zero_length_texts) = match select {
-                    Some(id) => (self.eval_expr(*id, frame, cx)?.into_vec(), 0),
+                let items = match select {
+                    Some(id) => self.eval_expr(*id, frame, cx)?.into_vec(),
                     None => {
                         let mut collector = self.collector();
                         self.eval_body(body, frame, cx, &mut collector)?;
-                        let zero_length_texts = collector.zero_length_text_nodes();
-                        (collector.into_items(), zero_length_texts)
+                        collector.into_items()
                     }
                 };
                 for item in self.sort_sequence(items, sort, frame, cx)? {
                     out.append_item(&item)?;
                 }
-                // The zero-length text nodes the collector could not keep (see
-                // `SequenceCollector::zero_length_text_nodes`), after the
-                // sorted items: wherever they land they are either dropped
-                // (§5.7.1, §5.7.2) or only counted (§2.4).
-                SequenceCollector::replay_zero_length_text_nodes(zero_length_texts, out)
+                Ok(())
             }
 
             InstructionKind::Variable {
@@ -201,46 +380,22 @@ impl<'a, 't> Transformation<'a, 't> {
                     ModeRef::Named(name) => ModeKey::Named(name.clone()),
                 };
                 let params = self.eval_with_params(params, frame, cx)?;
-                self.apply_to_items(items, mode, params, cx, out)
+                self.apply_to_items(items, mode, &params, cx, out)
             }
 
-            InstructionKind::CallTemplate { name, params } => {
-                let id = self.sheet.named_template(name).ok_or_else(|| {
+            InstructionKind::CallTemplate { name, params, site } => {
+                // The template was resolved when the stylesheet was compiled,
+                // and so was §10.1.1's XTSE0680 — a non-tunnel parameter the
+                // template does not declare — for every call in the stylesheet
+                // (`compile::checks::check_call_template_params`).
+                let id = self.sheet.call_target(*site).ok_or_else(|| {
                     XsltError::new(
                         codes::XTSE0650,
                         format!("there is no template named {name}"),
                     )
                 })?;
-                // §10.1.1 / §9.10 row 9: a parameter the callee does not
-                // declare is a static error, unless backwards-compatible
-                // behaviour is enabled for the xsl:call-template instruction.
-                // The compiler makes the same test over the whole stylesheet
-                // (`compile::checks::check_call_template_params`), so this is a
-                // belt-and-braces check on the path an embedder could otherwise
-                // reach with a hand-built call; a **tunnel** `xsl:param` of the
-                // callee does not satisfy a non-tunnel `xsl:with-param` (§10.1.2
-                // keeps the two sets of parameters apart).
-                if !self.sheet.is_backwards(instruction.ctx) {
-                    let rule = self.sheet.template(id);
-                    for param in params {
-                        if !param.tunnel
-                            && !rule
-                                .params
-                                .iter()
-                                .any(|p| !p.tunnel && p.name == param.name)
-                        {
-                            return Err(XsltError::new(
-                                codes::XTSE0680,
-                                format!(
-                                    "the template {name} has no parameter named {}",
-                                    param.name
-                                ),
-                            ));
-                        }
-                    }
-                }
                 let params = self.eval_with_params(params, frame, cx)?;
-                self.call_template(id, params, cx, out)
+                self.call_template(id, &params, cx, out)
             }
 
             InstructionKind::LiteralElement {
@@ -267,7 +422,7 @@ impl<'a, 't> Transformation<'a, 't> {
                 }
                 self.attribute_sets(attr_sets, frame, cx, out)?;
                 for (attr_name, avt) in attrs {
-                    let value = self.avt(avt, frame, cx)?;
+                    let value = self.avt_text(avt, frame, cx)?;
                     out.attribute(
                         attr_name,
                         &constructed_attribute_value(attr_name, value),
@@ -322,107 +477,6 @@ impl<'a, 't> Transformation<'a, 't> {
                 out.end_start_tag()?;
                 self.eval_body(body, frame, cx, out)?;
                 out.end_element()
-            }
-
-            InstructionKind::Attribute {
-                name,
-                namespace,
-                separator,
-                validation,
-                value,
-            } => {
-                let lexical = self.avt(name, frame, cx)?;
-                let (prefix, local) =
-                    lexical_qname(whitespace::trim(&lexical)).ok_or_else(|| {
-                        XsltError::new(
-                            codes::XTDE0850,
-                            format!("{lexical:?} is not a lexical QName"),
-                        )
-                    })?;
-                if namespace.is_none() && whitespace::trim(&lexical) == "xmlns" {
-                    return Err(XsltError::new(
-                        codes::XTDE0855,
-                        "an attribute may not be named xmlns",
-                    ));
-                }
-                let uri = match namespace {
-                    Some(avt) => {
-                        let uri = self.avt(avt, frame, cx)?;
-                        check_namespace_uri(&uri, codes::XTDE0865, self.xsd11())?;
-                        uri
-                    }
-                    None if prefix.is_empty() => String::new(),
-                    None => self.static_prefix(instruction, prefix).ok_or_else(|| {
-                        XsltError::new(
-                            codes::XTDE0860,
-                            format!("the prefix {prefix:?} of {lexical:?} is not in scope"),
-                        )
-                    })?,
-                };
-                let separator = match separator {
-                    Some(avt) => Some(self.avt(avt, frame, cx)?),
-                    None => None,
-                };
-                let text = self.simple_content(
-                    value,
-                    separator,
-                    frame,
-                    cx,
-                    false,
-                    SimpleDefault::of(value),
-                )?;
-                let prefix = if uri.is_empty() { "" } else { prefix };
-                let name = Name::qualified(prefix, local, &uri);
-                let text = constructed_attribute_value(&name, text);
-                let (text, binding) = self.validate_attribute(validation, &name, text)?;
-                out.attribute(&name, &text, binding)
-            }
-
-            InstructionKind::Namespace { name, value } => {
-                let prefix = self.avt(name, frame, cx)?;
-                let prefix = whitespace::trim(&prefix);
-                if prefix == "xmlns" || (!prefix.is_empty() && !is_ncname(prefix)) {
-                    return Err(XsltError::new(
-                        codes::XTDE0920,
-                        format!("{prefix:?} is not a namespace prefix"),
-                    ));
-                }
-                let uri =
-                    self.simple_content(value, None, frame, cx, false, SimpleDefault::Space)?;
-                if uri.is_empty() {
-                    return Err(XsltError::new(
-                        codes::XTDE0930,
-                        "xsl:namespace must not produce a zero-length namespace URI",
-                    ));
-                }
-                check_namespace_uri(&uri, codes::XTDE0905, self.xsd11())?;
-                if (prefix == "xml") != (uri == XML_NS) {
-                    return Err(XsltError::new(
-                        codes::XTDE0925,
-                        "the prefix xml may only be bound to the XML namespace, and vice versa",
-                    ));
-                }
-                out.namespace(prefix, &uri)
-            }
-
-            InstructionKind::Comment { value } => {
-                let text =
-                    self.simple_content(value, None, frame, cx, false, SimpleDefault::Space)?;
-                out.comment(&repair_comment(&text))
-            }
-
-            InstructionKind::ProcessingInstruction { name, value } => {
-                let target = self.avt(name, frame, cx)?;
-                let target = whitespace::trim(&target);
-                if !is_ncname(target) || target.eq_ignore_ascii_case("xml") {
-                    return Err(XsltError::new(
-                        codes::XTDE0890,
-                        format!("{target:?} is not a processing-instruction target"),
-                    ));
-                }
-                let text =
-                    self.simple_content(value, None, frame, cx, false, SimpleDefault::Space)?;
-                out.pi(target, &repair_pi_data(whitespace::trim_start(&text)))
             }
 
             InstructionKind::Document { validation, body } => {
@@ -560,12 +614,12 @@ impl<'a, 't> Transformation<'a, 't> {
 
             InstructionKind::ApplyImports { params } => {
                 let params = self.eval_with_params(params, frame, cx)?;
-                self.override_rule(true, params, cx, out)
+                self.override_rule(true, &params, cx, out)
             }
 
             InstructionKind::NextMatch { params } => {
                 let params = self.eval_with_params(params, frame, cx)?;
-                self.override_rule(false, params, cx, out)
+                self.override_rule(false, &params, cx, out)
             }
 
             // §18.2.3: no extension instruction is available here, so
@@ -636,7 +690,7 @@ impl<'a, 't> Transformation<'a, 't> {
                     self.check_namespace_sensitive_copy(&nav, false)?;
                 }
                 out.validation_boundary(boundary)?;
-                out.start_element(&Name::of(&nav), None, false)?;
+                out.start_element_like(&nav)?;
                 // §11.9.1: "The base URI of a node is copied, except in the
                 // case of an element node having an xml:base attribute, in
                 // which case the base URI of the new node is taken as the value
@@ -644,11 +698,13 @@ impl<'a, 't> Transformation<'a, 't> {
                 // the base URI of the xsl:copy instruction." It matters only
                 // for a copy that stays parentless: one attached to a parent
                 // "inherits its base URI from its parent node".
-                let base = match attr_ns(&nav, XML_NS, "base") {
-                    Some(xml_base) => crate::resolver::resolve_uri(instruction_base, &xml_base),
-                    None => crate::stylesheet::node_base_uri(&nav, instruction_base),
-                };
-                out.element_base_uri(&base)?;
+                if out.needs_element_base_uri() {
+                    let base = match attr_ns(&nav, XML_NS, "base") {
+                        Some(xml_base) => crate::resolver::resolve_uri(instruction_base, &xml_base),
+                        None => crate::stylesheet::node_base_uri(&nav, instruction_base),
+                    };
+                    out.element_base_uri(&base)?;
+                }
                 if !namespaces.inherit {
                     out.no_inherit_namespaces()?;
                 }
@@ -899,9 +955,12 @@ fn repair_pi_data(data: &str) -> String {
 /// The is-id property is the tree builder's business (it registers every
 /// `xml:id`); the normalization is this crate's. A *copied* `xml:id` is left as
 /// it is — §11.9.1 makes normalizing it implementation-defined.
-fn constructed_attribute_value(name: &Name, value: String) -> String {
+fn constructed_attribute_value<'v>(name: &Name, value: Cow<'v, str>) -> Cow<'v, str> {
     if name.uri == XML_NS && name.local == "id" {
-        whitespace::tokens(&value).collect::<Vec<_>>().join(" ")
+        whitespace::tokens(&value)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into()
     } else {
         value
     }

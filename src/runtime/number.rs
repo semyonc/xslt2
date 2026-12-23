@@ -1061,13 +1061,7 @@ impl<'a, 't> Transformation<'a, 't> {
                     {
                         return Stability::Unstable;
                     }
-                    for (slot, location) in compiled.vars.iter().enumerate() {
-                        if let VarLocation::Local(local) = location {
-                            if compiled.expr.references_external_var(slot as u32) {
-                                locals.push(*local);
-                            }
-                        }
-                    }
+                    locals.extend(compiled.locals.iter().map(|&(_, local)| local));
                 }
             }
         }
@@ -1291,7 +1285,7 @@ fn same_value(a: &XPathValue<Nav<'_>>, b: &XPathValue<Nav<'_>>) -> bool {
 mod tests {
     use super::*;
 
-    use bumpalo::Bump;
+    use crate::Arena;
     use xsd_schema::namespace::NameTable;
 
     use crate::{Compiler, TransformOptions, XsltFunctions};
@@ -1367,7 +1361,7 @@ mod tests {
         let sheet = Compiler::new(&table, &functions)
             .compile_str(sheet, "file:///number/main.xsl")
             .expect("the stylesheet compiles");
-        let arena = Bump::new();
+        let arena = Arena::new();
         let run = sheet.transformation(&arena, TransformOptions::default());
         let before = counter.with(|count| count.get());
         let outcome = run

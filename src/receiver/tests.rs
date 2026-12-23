@@ -6,3 +6,4 @@ mod invariants;
 mod namespace_inheritance;
 mod strip_copy_ids;
 mod strip_copy_types;
+mod whole_start_tags;

@@ -239,7 +239,7 @@ impl<'a, 't> Transformation<'a, 't> {
         if let Some(uri) = uri {
             doc.set_document_base_uri(Some(arena.alloc_str(uri)));
         }
-        Ok(arena.alloc(doc))
+        Ok(self.store.borrow().keep(doc))
     }
 
     /// Admits a **typed** tree into the run, applying §4.3 and §4.4: returns the tree the
@@ -320,7 +320,7 @@ impl<'a, 't> Transformation<'a, 't> {
         if let Some(base) = base {
             copy.set_document_base_uri(Some(arena.alloc_str(base)));
         }
-        Ok(arena.alloc(copy))
+        Ok(self.store.borrow().keep(copy))
     }
 
     /// The copy of `nav` and everything below it into `out` ([`Self::copy_typed`]);

@@ -7,12 +7,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::document::serialize::SerializeOptions;
 use xsd_schema::namespace::context::NamespaceContextSnapshot;
 use xsd_schema::namespace::NameTable;
 use xsd_schema::xpath::functions::XPathValue;
 use xsd_schema::xpath::{XPathContext, XPathExpr};
+use xslt2::Arena;
 
 use xslt2::{
     Compiler, MemoryResolver, ModeKey, QName, Resolver, SchemaContext, SourceValidation,
@@ -376,7 +376,7 @@ impl Job {
         };
         let names = compiled.names();
 
-        let arena = Bump::new();
+        let arena = Arena::new();
         let options = TransformOptions {
             initial_template: self.initial_template.clone(),
             initial_mode: self.initial_mode.clone().unwrap_or(ModeKey::Default),
@@ -733,7 +733,7 @@ fn ask_numbering(request: &crate::filter::NumberingRequest) -> Result<(), String
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&sheet, "urn:harness-numbering-probe")
         .map_err(failed)?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     let outcome = run
         .transform_source("urn:harness-numbering-probe-source", "<probe/>")
@@ -1027,7 +1027,7 @@ pub fn self_test() -> usize {
         let compiled = Compiler::new(&names, &functions)
             .compile_str(sheet, "urn:harness-probe")
             .expect("the probe stylesheet compiles");
-        let arena = Bump::new();
+        let arena = Arena::new();
         let run = compiled.transformation(&arena, TransformOptions::default());
         let outcome = run
             .transform_source("urn:harness-probe-source", "<in/>")
@@ -1081,7 +1081,7 @@ pub fn self_test() -> usize {
                 "urn:harness-probe",
             )
             .expect("the probe stylesheet compiles");
-        let arena = Bump::new();
+        let arena = Arena::new();
         let run = compiled.transformation(&arena, TransformOptions::default());
         let outcome = run
             .transform_source("urn:harness-probe-source", "<in/>")
@@ -1160,7 +1160,7 @@ pub fn self_test() -> usize {
                 "urn:harness-probe",
             )
             .expect("the probe stylesheet compiles");
-        let arena = Bump::new();
+        let arena = Arena::new();
         let options = TransformOptions {
             base_output_uri: Some("file:///out/".into()),
             ..Default::default()
@@ -1403,7 +1403,7 @@ pub fn self_test() -> usize {
         (implicit_timezone(), "the option the cases get"),
         (None, "the host's offset under the TZ pin"),
     ] {
-        let arena = Bump::new();
+        let arena = Arena::new();
         let options = TransformOptions {
             implicit_timezone,
             ..Default::default()

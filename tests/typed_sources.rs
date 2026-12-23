@@ -19,10 +19,10 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::document::{build_typed_document, BufferDocumentOptions};
 use xsd_schema::namespace::NameTable;
 use xsd_schema::SchemaSetBuilder;
+use xslt2::Arena;
 
 use xslt2::error::codes;
 use xslt2::{
@@ -151,7 +151,7 @@ fn run_with(
     let compiled = Compiler::schema_aware(&context, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(MAIN)?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled
         .transformation(&arena, options)
         .with_resolver(resolver);
@@ -376,14 +376,14 @@ fn a_basic_processor_refuses_to_validate_a_source() {
         )
         .unwrap();
     for validation in [SourceValidation::Strict, SourceValidation::Lax] {
-        let arena = Bump::new();
+        let arena = Arena::new();
         let e = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source_with(SOURCE, ORDERS, validation)
             .expect_err("refused");
         assert_eq!(e.code, codes::XTDE1665, "{e}");
     }
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source_with(SOURCE, ORDERS, SourceValidation::Skip)
@@ -571,7 +571,7 @@ fn host_schemas_are_in_scope_for_the_stylesheet() {
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(MAIN)
         .unwrap();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source(SOURCE, "<doc/>")
@@ -612,7 +612,7 @@ fn imports_are_satisfied_by_host_schemas() {
             .with_resolver(Arc::clone(&resolver))
             .compile_uri(MAIN)
             .unwrap();
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source(SOURCE, "<doc/>")
@@ -682,10 +682,10 @@ fn a_host_built_tree_of_the_contexts_set_is_accepted() {
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(MAIN)
         .unwrap();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let doc = build_typed_document(
         ORDERS.as_bytes(),
-        &arena,
+        arena.bump(),
         context.schema_set(),
         BufferDocumentOptions::default(),
     )
@@ -721,10 +721,10 @@ fn a_host_built_tree_of_another_set_is_stripped_with_a_warning() {
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(MAIN)
         .unwrap();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let doc = build_typed_document(
         ORDERS.as_bytes(),
-        &arena,
+        arena.bump(),
         &other,
         BufferDocumentOptions::default(),
     )
@@ -773,10 +773,10 @@ fn a_basic_processor_strips_a_typed_source_under_input_type_annotations_strip() 
                 MAIN,
             )
             .unwrap();
-        let arena = Bump::new();
+        let arena = Arena::new();
         let doc = build_typed_document(
             ORDERS.as_bytes(),
-            &arena,
+            arena.bump(),
             &set,
             BufferDocumentOptions::default(),
         )
@@ -814,15 +814,14 @@ fn a_parameter_typed_against_another_set_is_refused() {
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(MAIN)
         .unwrap();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let doc = build_typed_document(
         ORDERS.as_bytes(),
-        &arena,
+        arena.bump(),
         &other,
         BufferDocumentOptions::default(),
     )
     .unwrap();
-    let doc: &xsd_schema::document::BufferDocument<'_> = arena.alloc(doc);
     let value = xsd_schema::xpath::functions::XPathValue::from_node(doc.create_navigator());
     let run = compiled
         .transformation(&arena, TransformOptions::default())

@@ -40,9 +40,9 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
 use xsd_schema::navigator::{DomNavigator, DomNodeType, NamespaceAxisScope};
+use xslt2::Arena;
 
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltFunctions};
 
@@ -93,7 +93,7 @@ fn run_on(body: &str, source: &str) -> Run {
         .with_resolver(Arc::clone(&resolver))
         .compile_str(&sheet, "file:///ns-inherit/main.xsl")
         .expect("compile");
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)
@@ -482,7 +482,7 @@ fn serialized(sheet: String, source: String) -> (Vec<usize>, Option<Duration>) {
         let compiled = Compiler::new(&names, &functions)
             .compile_str(&sheet, "file:///ns-inherit/deep.xsl")
             .expect("compile");
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///ns-inherit/deep.xml", &source)

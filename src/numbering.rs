@@ -15,13 +15,12 @@
 //!
 //! # What this implementation supports (the implementation-defined parts)
 //!
-//! - **Unicode 15.1** for every character class here — the alphanumeric
+//! - **Unicode 18.0** for every character class here — the alphanumeric
 //!   characters that make up a format token (`Nd`, `Nl`, `No`, `Lu`, `Ll`,
 //!   `Lt`, `Lm`, `Lo`, through `regexml`'s `\p{L}` and `\p{N}`) and the decimal
-//!   digit families: the version `regexml` (ICU4X 1.5) implements, so a format
+//!   digit families: the version `regexml` (ICU4X 2.4) implements, so a format
 //!   token splits where the run's regular expressions see the same categories.
-//!   A character Unicode 16.0 added is unassigned here, digit or letter, and
-//!   separates tokens.
+//!   A code point that is unassigned in Unicode 18.0 separates tokens.
 //! - **Decimal digits of every Unicode `Nd` family**, padded to the width of
 //!   the token: `1`, `01`, `&#x661;` (Arabic-Indic), `&#xFF11;` (fullwidth),
 //!   `&#x1D7CF;` (mathematical bold)… — the only sequences §12.3 prescribes in
@@ -199,7 +198,7 @@ impl NumberingSequence {
 /// additional to those listed above, are supported"). Each entry is headed by
 /// the Unicode name of its character for one, which is how the W3C catalog's
 /// `combinations_for_numbering` dependency names the sequence. Every code
-/// point is assigned in **Unicode 15.1**, the version of the rest of this
+/// point is assigned in **Unicode 18.0**, the version of the rest of this
 /// module (general category `No`: checked against `regexml`'s `\p{No}` by
 /// `tests::every_sequence_character_is_no_in_the_regex_unicode`), and has the
 /// numeric value it stands for (names and values checked against the Unicode
@@ -891,26 +890,27 @@ fn apply_case(words: &str, case: WordCase) -> String {
 /// The digit zero of every Unicode decimal digit family (general category
 /// `Nd`), in code point order. The Unicode Standard encodes each family as ten
 /// consecutive code points from zero to nine (Unicode §4.6, "Numeric Value"),
-/// so these 68 values are all of `Nd`.
+/// so these 77 values are all of `Nd`.
 ///
-/// **Unicode 15.1**, the version [`is_alphanumeric`] classifies the other
-/// characters by (through `regexml`, on ICU4X 1.5): generated from the
-/// Unicode 16.0 character database less the eight families 16.0 added (Garay
-/// `U+10D40`, Myanmar Pao `U+116D0`, Myanmar Eastern Pwo Karen `U+116DA`,
-/// Sunuwar `U+11BF0`, Gurung Khema `U+16130`, Kirat Rai `U+16D70`, Outlined
-/// `U+1CCF0`, Ol Onal `U+1E5F1`), which are unassigned in 15.1. So the two
-/// tests of the tokenizer agree with each other and with the run's regular
-/// expressions on every character;
+/// **Unicode 18.0**, the version [`is_alphanumeric`] classifies the other
+/// characters by (through `regexml`, on ICU4X 2.4): the 68 families of
+/// Unicode 15.1, the eight Unicode 16.0 added (Garay `U+10D40`, Myanmar Pao
+/// `U+116D0`, Myanmar Eastern Pwo Karen `U+116DA`, Sunuwar `U+11BF0`, Gurung
+/// Khema `U+16130`, Kirat Rai `U+16D70`, Outlined `U+1CCF0`, Ol Onal
+/// `U+1E5F1`) and the one Unicode 17.0 added (Tolong Siki `U+11DE0`); Unicode
+/// 18.0 added none. So the
+/// two tests of the tokenizer agree with each other and with the run's
+/// regular expressions on every character;
 /// `tests::the_digit_table_is_the_unicode_version_of_the_regexes` checks the
 /// table against `regexml`'s `\p{Nd}`.
-const DIGIT_ZEROS: [u32; 68] = [
+const DIGIT_ZEROS: [u32; 77] = [
     0x30, 0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66,
     0xDE6, 0xE50, 0xED0, 0xF20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90,
     0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10,
-    0x104A0, 0x10D30, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0, 0x11650,
-    0x116C0, 0x11730, 0x118E0, 0x11950, 0x11C50, 0x11D50, 0x11DA0, 0x11F50, 0x16A60, 0x16AC0,
-    0x16B50, 0x1D7CE, 0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0, 0x1E950,
-    0x1FBF0,
+    0x104A0, 0x10D30, 0x10D40, 0x11066, 0x110F0, 0x11136, 0x111D0, 0x112F0, 0x11450, 0x114D0,
+    0x11650, 0x116C0, 0x116D0, 0x116DA, 0x11730, 0x118E0, 0x11950, 0x11BF0, 0x11C50, 0x11D50,
+    0x11DA0, 0x11DE0, 0x11F50, 0x16130, 0x16A60, 0x16AC0, 0x16B50, 0x16D70, 0x1CCF0, 0x1D7CE,
+    0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0, 0x1E5F1, 0x1E950, 0x1FBF0,
 ];
 
 /// The family zero and the value of a decimal digit (`Nd`), or `None` for any
@@ -1467,7 +1467,7 @@ mod tests {
         assert_eq!(fmt("(㈠)", &[1, 2, 11]), "(㈠.㈡.11)");
     }
 
-    /// The table's characters are Unicode 15.1 — the version `regexml`, and so
+    /// The table's characters are Unicode 18.0 — the version `regexml`, and so
     /// [`is_alphanumeric`], implements — and of category `No`: alphanumeric
     /// (a token on their own), not decimal digits (so never a `Decimal`
     /// token). The runs follow on from one another, and each token names one
@@ -1519,46 +1519,33 @@ mod tests {
 
     /// The decimal-digit table and the alphanumeric test are of one
     /// Unicode version, the one `regexml` implements: a digit is a decimal
-    /// digit exactly when `\p{Nd}` matches it. Every character the standard
-    /// library (a later Unicode) calls numeric is checked both ways, so a
-    /// family missing from the table, or one the regular expressions do not
-    /// know, fails here — as it will when `regexml` moves to a later Unicode
-    /// and the table has to follow.
+    /// digit exactly when `\p{Nd}` matches it. Every character is checked
+    /// both ways, so a family missing from the table, or one the regular
+    /// expressions do not know, fails here — as it will when `regexml` moves
+    /// to a later Unicode and the table has to follow.
     #[test]
     fn the_digit_table_is_the_unicode_version_of_the_regexes() {
         let nd = regexml::Regex::xpath(r"^\p{Nd}$", "").expect("compiles");
         let is_nd = |c: char| nd.is_match(c.encode_utf8(&mut [0; 4]));
-        for zero in DIGIT_ZEROS {
-            for digit in zero..zero + 10 {
-                assert!(is_nd(char::from_u32(digit).unwrap()), "{digit:X}");
-            }
-        }
         let mut digits = 0;
-        for c in (0..=0x10FFFF)
-            .filter_map(char::from_u32)
-            .filter(|c| c.is_numeric())
-        {
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
             assert_eq!(decimal_digit(c).is_some(), is_nd(c), "{:X}", c as u32);
             digits += usize::from(is_nd(c));
         }
         assert_eq!(digits, 10 * DIGIT_ZEROS.len());
-        // At the boundary: Unicode 16.0's Garay digit zero (`Nd` there) and
-        // Garay capital letter A (`Lu` there) are both unassigned in 15.1, so
-        // both separate tokens — before, the digit was alphanumeric and the
-        // letter was not.
-        for c in [
-            '\u{10D40}',
-            '\u{10D41}',
-            '\u{10D50}',
-            '\u{1E5F1}',
-            '\u{1E5D0}',
-        ] {
+        // The newest families: Garay (Unicode 16.0) has digits and letters,
+        // Tolong Siki (Unicode 17.0) has digits.
+        assert_eq!(fmt("\u{10D41}", &[7]), "\u{10D47}");
+        assert!(is_alphanumeric('\u{10D50}'));
+        assert_eq!(fmt("\u{11DE1}", &[7]), "\u{11DE7}");
+        // At the boundary: a code point that is unassigned in Unicode 18.0 is
+        // neither a digit nor a letter, so it separates tokens.
+        for c in ['\u{378}', '\u{10D66}', '\u{11DEA}'] {
             assert!(!is_alphanumeric(c), "{:X}", c as u32);
             assert_eq!(decimal_digit(c), None, "{:X}", c as u32);
         }
-        assert_eq!(fmt("1\u{10D41}1", &[5, 6]), "5\u{10D41}6");
-        assert_eq!(fmt("1\u{10D50}1", &[5, 6]), "5\u{10D50}6");
-        // Hanifi Rohingya, the family just before (Unicode 11.0), is a digit.
+        assert_eq!(fmt("1\u{378}1", &[5, 6]), "5\u{378}6");
+        // Hanifi Rohingya (Unicode 11.0) is a digit as before.
         assert_eq!(fmt("\u{10D31}", &[7]), "\u{10D37}");
         assert!(is_alphanumeric('\u{10D31}'));
     }

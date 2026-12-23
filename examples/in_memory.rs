@@ -65,7 +65,7 @@ fn main() -> Result<(), XsltError> {
     // Every run reads `document()` through the resolver the stylesheet was
     // compiled with.
     for currency in ["EUR", "CHF"] {
-        let arena = xslt2::bumpalo::Bump::new();
+        let arena = xslt2::Arena::new();
         let outcome = sheet
             .transformation(&arena, TransformOptions::default())
             .with_param(QName::local("currency"), XPathValue::from(currency))

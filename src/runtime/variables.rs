@@ -2,7 +2,9 @@
 //! binding takes, the temporary tree a sequence constructor builds (§9.4) and
 //! the function conversion rules an `as` attribute applies (§9.3).
 
+use xsd_schema::navigator::{DomNavigator, DomNodeType};
 use xsd_schema::types::XmlTypeCode;
+use xsd_schema::xpath::cast::type_matches;
 use xsd_schema::xpath::functions::{atomize_sequence, XPathValue};
 use xsd_schema::xpath::XmlItem;
 
@@ -13,6 +15,43 @@ use crate::model::*;
 use crate::receiver::{
     Annotations, Boundary, ComplexContentNormalizer, Nav, Receiver, ResultBuilder,
 };
+
+/// Whether `value` matches `native` by the rules of SequenceType matching
+/// (XPath 2.0 §2.5.4), the rules the compiled `instance of` applies: the
+/// occurrence indicator allows the number of items and every item matches the
+/// item type. `false` means only "not decided here".
+fn matches_natively(value: &XPathValue<Nav<'_>>, native: &NativeType) -> bool {
+    let items = match value {
+        XPathValue::Empty => &[][..],
+        XPathValue::Item(item) => std::slice::from_ref(item),
+        XPathValue::Sequence(items) => items.as_slice(),
+    };
+    if let NativeItem::Empty = native.item {
+        return items.is_empty();
+    }
+    if !native.occurrence.allows(items.len()) {
+        return false;
+    }
+    let named = |nav: &Nav<'_>, kind: DomNodeType, name: &Option<(String, String)>| {
+        nav.node_type() == kind
+            && name
+                .as_ref()
+                .is_none_or(|(uri, local)| nav.local_name() == local && nav.namespace_uri() == uri)
+    };
+    items.iter().all(|item| match (&native.item, item) {
+        (NativeItem::AnyItem, _) | (NativeItem::AnyNode, XmlItem::Node(_)) => true,
+        (NativeItem::Element(name), XmlItem::Node(nav)) => named(nav, DomNodeType::Element, name),
+        (NativeItem::Attribute(name), XmlItem::Node(nav)) => {
+            named(nav, DomNodeType::Attribute, name)
+        }
+        // The engine's own test for an atomic type (`type_matches`): the
+        // value's type is the target or derived from it.
+        (NativeItem::Atomic(target), XmlItem::Atomic(atom)) => {
+            type_matches(atom.type_code, *target)
+        }
+        _ => false,
+    })
+}
 
 impl<'a, 't> Transformation<'a, 't> {
     // ── Values ───────────────────────────────────────────────────────────
@@ -27,16 +66,18 @@ impl<'a, 't> Transformation<'a, 't> {
     ) -> Result<XPathValue<Nav<'t>>, XsltError> {
         // §19.1: "xsl:variable, xsl:param, xsl:with-param … always evaluate
         // the instructions in their contained sequence constructor in
-        // temporary output state."
-        let cx = &*cx.temporary_output();
+        // temporary output state." An expression reaches no instruction that
+        // reads the output state (only `xsl:result-document` does): a
+        // stylesheet function or a key specifier starts from an empty context.
+        // So only a sequence constructor copies the focus into that state.
         let raw = match value {
             VarValue::Select(id) => self.eval_expr(*id, frame, cx)?,
             VarValue::Sequence(body) => {
-                let mut collector = self.collector();
-                self.eval_body(body, frame, cx, &mut collector)?;
-                XPathValue::from_sequence(collector.into_items())
+                let cx = &*cx.temporary_output();
+                self.sequence_value(body, frame, cx)?
             }
             VarValue::Tree { body, ctx: sc } => {
+                let cx = &*cx.temporary_output();
                 let node = self.temporary_tree(body, *sc, frame, cx)?;
                 XPathValue::from_node(node)
             }
@@ -196,6 +237,13 @@ impl<'a, 't> Transformation<'a, 't> {
         value: &XPathValue<Nav<'t>>,
         check: &TypeCheck,
     ) -> Result<bool, XsltError> {
+        if check
+            .native
+            .as_ref()
+            .is_some_and(|native| matches_natively(value, native))
+        {
+            return Ok(true);
+        }
         let result = self.apply_probe(check.test, value.clone())?;
         Ok(result.as_bool().unwrap_or(false))
     }
@@ -209,16 +257,16 @@ impl<'a, 't> Transformation<'a, 't> {
     ) -> Result<XPathValue<Nav<'t>>, XsltError> {
         let compiled = self.sheet.expr(id);
         let ctx = self.sheet.context(compiled.ctx);
-        compiled
-            .expr
-            .evaluator(ctx)
-            .run_with_node_and_setup::<Nav<'t>, _>(None, |ev| {
-                ev.set_variable(0, value);
-                let dynamic = ev.context();
-                self.set_clock(dynamic);
-                dynamic.set_regex_cache(Some(&self.xpath_regexes));
-            })
-            .map_err(|e| self.xpath_error(e))
+        self.with_session(|session| {
+            compiled
+                .expr
+                .evaluator(ctx)
+                .run_in_session_with::<Nav<'t>, _>(session, None, |ev| {
+                    ev.set_variable(0, value);
+                    ev.context().set_regex_cache(Some(&self.xpath_regexes));
+                })
+        })
+        .map_err(|e| self.xpath_error(e))
     }
     /// A global variable, evaluated on first use (§9.5).
     pub(super) fn global(&self, index: usize) -> Result<XPathValue<Nav<'t>>, XsltError> {

@@ -103,9 +103,7 @@ impl<'a, 't> Transformation<'a, 't> {
         let cx = XsltContext::empty();
         // §10.3: "a sequence constructor that defines the value to be returned
         // by the function" — a sequence, not a tree.
-        let mut collector = self.collector();
-        self.eval_body(&function.body, &mut frame, &cx, &mut collector)?;
-        let value = XPathValue::from_sequence(collector.into_items());
+        let value = self.sequence_value(&function.body, &mut frame, &cx)?;
         // > \[ERR XTTE0780\] If the `as` attribute is specified, then the result
         // > evaluated by the sequence constructor (see 5.7 Sequence
         // > Constructors) is converted to the required type, using the function

@@ -266,7 +266,9 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
                         .with_location(loc.clone())
                 })?;
                 let params = self.with_params(nav, module_id)?;
-                Ok(InstructionKind::CallTemplate { name, params })
+                let site = CallSite(self.call_sites.len() as u32);
+                self.call_sites.push(name.clone());
+                Ok(InstructionKind::CallTemplate { name, params, site })
             }
             "for-each" => {
                 let select = self.required_expr(nav, "select", ctx, &loc)?;

@@ -1,7 +1,7 @@
 //! The compiler: stylesheet modules → declaration tables and `Instruction`
 //! trees (§7).
 //!
-//! One compilation owns a `bumpalo::Bump` in which every module's
+//! One compilation owns an [`Arena`] in which every module's
 //! `BufferDocument` lives; the [`CompiledStylesheet`] it produces borrows only
 //! the caller's [`NameTable`] and [`XsltFunctions`], so the arena is dropped as
 //! soon as `compile_*` returns.
@@ -29,10 +29,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
 use xsd_schema::xpath::XPathContext;
 
+use crate::arena::Arena;
 use crate::error::XsltError;
 use crate::functions::{StylesheetCatalog, StylesheetFunctionTable, XsltFunctions};
 use crate::model::*;
@@ -172,7 +172,7 @@ impl<'a> Compiler<'a> {
         // Everything the compilation does happens below this frame, so the
         // stack it uses is measured from here (`StackGuard::check_compilation`).
         let stack = StackGuard::here();
-        let arena = Bump::new();
+        let arena = Arena::new();
         // SAFETY-free lifetime note: `modules` borrows `arena`, and every value
         // that escapes this function is owned, so the arena dies here.
         let modules = Loader::new(&arena, self.names, self.resolver.as_ref(), self.functions)
@@ -261,6 +261,10 @@ struct Builder<'a, 'm, 't> {
     patterns: Vec<Pattern>,
     templates: Vec<TemplateRule>,
     named: HashMap<QName, (TemplateId, u32)>,
+    /// The name each `xsl:call-template` gives, by `CallSite`; resolved
+    /// against `named` into `CompiledStylesheet::call_targets` once every
+    /// declaration is compiled (a call may precede the template it calls).
+    call_sites: Vec<QName>,
     globals: Vec<GlobalVar>,
     attribute_sets: HashMap<QName, AttributeSet>,
     /// The keys (§16.3.1) and their names.
@@ -355,6 +359,7 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
             patterns: Vec::new(),
             templates: Vec::new(),
             named: HashMap::new(),
+            call_sites: Vec::new(),
             globals: Vec::new(),
             attribute_sets: HashMap::new(),
             keys: Vec::new(),
@@ -448,6 +453,11 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
                 .named
                 .iter()
                 .map(|(k, (id, _))| (k.clone(), *id))
+                .collect(),
+            call_targets: self
+                .call_sites
+                .iter()
+                .map(|name| self.named.get(name).map(|&(id, _)| id))
                 .collect(),
             globals: std::mem::take(&mut self.globals),
             modes,

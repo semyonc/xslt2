@@ -33,7 +33,7 @@ fn with_outcome<R>(
     let compiled = Compiler::new(&names, &functions)
         .compile_str(text, sheet_uri)
         .unwrap_or_else(|e| panic!("static error {e:?}"));
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         base_output_uri: base.map(str::to_string),
         ..Default::default()
@@ -475,7 +475,7 @@ fn a_second_run_starts_with_an_empty_initial_result() {
     let compiled = Compiler::new(&names, &functions)
         .compile_str(&text, SHEET_URI)
         .unwrap();
-    let arena = bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     let serialized = |outcome: Result<Outcome<'_>, XsltError>| {
         compiled

@@ -13,8 +13,8 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::collation::CollationResolver;
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltError, XsltFunctions};
@@ -32,7 +32,7 @@ fn run(sheet: &str, source: &str) -> Result<String, XsltError> {
     let compiled = Compiler::new(&names, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_str(sheet, "file:///collation/main.xsl")?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)
@@ -249,9 +249,9 @@ fn the_last_parameter_wins() {
 #[test]
 fn unsupported_parameters_are_ignored_by_default() {
     for parameter in [
-        // Parameters ICU4X 1.5 cannot honour: reordering, a UCA version later
-        // than the data's (15.1.0), a `co` type the data lacks.
-        "version=16.0",
+        // Parameters ICU4X 2.4 cannot honour: reordering, a UCA version later
+        // than the data's (18.0.0), a `co` type the data lacks.
+        "version=18.1",
         "reorder=Grek,Latn",
         "lang=en-u-co-phonebk",
         // Values and keywords the specification does not define.
@@ -285,7 +285,7 @@ fn unsupported_parameters_are_ignored_by_default() {
 #[test]
 fn fallback_no_rejects_what_cannot_be_honoured() {
     for parameter in [
-        "version=16.0",
+        "version=18.1",
         "reorder=Grek,Latn",
         "alternate=blanked;strength=identical",
         "strength=strong",
@@ -312,7 +312,7 @@ fn fallback_no_rejects_what_cannot_be_honoured() {
             "A",
             "a",
             "?fallback=no;lang=sv;strength=primary;caseFirst=upper;numeric=yes;alternate=shifted;\
-             maxVariable=space;backwards=no;caseLevel=no;normalization=no;version=15.1.0"
+             maxVariable=space;backwards=no;caseLevel=no;normalization=no;version=18.0.0"
         ),
         0
     );
@@ -583,6 +583,7 @@ fn keys_under_a_uca_collation() {
                    <a><xsl:value-of select="key('explicit', 'APPLE')" separator=","/></a>
                    <b><xsl:value-of select="key('default', 'apfel')" separator=","/></b>
                    <c><xsl:value-of select="count(key('explicit', 'Pear'))"/></c>
+                   <d><xsl:value-of select="key('explicit', /r/w[4])" separator=","/></d>
                  </out>
                </xsl:template>"#
         )),
@@ -591,7 +592,7 @@ fn keys_under_a_uca_collation() {
     .unwrap();
     assert_eq!(
         result,
-        "<out><a>apple,Apple,APPLE</a><b>Äpfel</b><c>1</c></out>"
+        "<out><a>apple,Apple,APPLE</a><b>Äpfel</b><c>1</c><d>apple,Apple,APPLE</d></out>"
     );
     let result = run(
         &sheet(&format!(

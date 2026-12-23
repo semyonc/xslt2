@@ -149,7 +149,7 @@ pub fn serialize_to_bytes<N: DomNavigator>(
     root.move_to_root();
     let params = SerializationParams::resolve(definition, &root, context)?;
     let text = serialize_with(&root, &params, marks)?;
-    params.encoding.encode(&text)
+    params.encoding.encode(text)
 }
 
 /// The text output method (Serialization §8).
@@ -172,26 +172,25 @@ fn text_method<N: DomNavigator>(
     params: &SerializationParams,
     out: &mut String,
 ) -> Result<(), XsltError> {
-    let value = root.value();
-    let mut run = String::new();
-    let flush = |run: &mut String, out: &mut String| -> Result<(), XsltError> {
+    let value = root.value_ref();
+    let write_run = |run: &str, out: &mut String| -> Result<(), XsltError> {
         let normalized = params.normalization.apply(run);
         check_representable(params.encoding, &normalized, "the text output method")?;
         out.push_str(&normalized);
-        run.clear();
         Ok(())
     };
-    for c in value.chars() {
-        match params.character_map.get(c) {
-            Some(mapped) => {
-                flush(&mut run, out)?;
+    let mut run_start = 0;
+    if !params.character_map.is_empty() {
+        for (at, c) in value.char_indices() {
+            if let Some(mapped) = params.character_map.get(c) {
+                write_run(&value[run_start..at], out)?;
                 check_representable(params.encoding, mapped, "a character-map string")?;
                 out.push_str(mapped);
+                run_start = at + c.len_utf8();
             }
-            None => run.push(c),
         }
     }
-    flush(&mut run, out)
+    write_run(&value[run_start..], out)
 }
 
 /// SERE0008 unless every character of `text` is representable.
@@ -200,6 +199,9 @@ pub(crate) fn check_representable(
     text: &str,
     context: &str,
 ) -> Result<(), XsltError> {
+    if encoding.represents_all() {
+        return Ok(());
+    }
     match text.chars().find(|&c| !encoding.can_represent(c)) {
         None => Ok(()),
         Some(c) => Err(unrepresentable(c, context)),

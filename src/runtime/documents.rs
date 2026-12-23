@@ -177,7 +177,7 @@ impl<'a, 't> Transformation<'a, 't> {
         if let Some(uri) = uri {
             doc.set_document_base_uri(Some(self.store.borrow().intern_uri(uri)));
         }
-        Ok(arena.alloc(doc))
+        Ok(self.store.borrow().keep(doc))
     }
 
     /// The copy of `nav` and everything below it, leaving out the whitespace

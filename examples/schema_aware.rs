@@ -68,7 +68,7 @@ fn run(args: &[String], xsd11: bool) -> Result<(), Failure> {
 
     // Step 2: compile against the context, and run.
     let sheet = Compiler::schema_aware(&context, &functions).compile_file(stylesheet)?;
-    let arena = xslt2::bumpalo::Bump::new();
+    let arena = xslt2::Arena::new();
     let options = TransformOptions {
         source_validation: SourceValidation::Strict,
         ..TransformOptions::default()

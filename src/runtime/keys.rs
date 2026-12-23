@@ -43,6 +43,7 @@
 //! (`TransformOptions::stack_limit`), because a chain of builds nests on the
 //! host stack with nothing else in between to check it.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
@@ -198,6 +199,12 @@ impl<'t> KeyIndexes<'t> {
 /// [`Slot::Unhashed`] are kept apart in `unhashed`, so that the lookup of every
 /// other value pays nothing for them when there are none.
 ///
+/// The string-like values whose slot is [`Slot::String`] are kept apart too,
+/// in `strings`, under the bytes of the slot: a sought string finds its bucket
+/// by the bytes of its text (or of its sort key) without building a `Slot`.
+/// Every entry of a bucket is string-like and the bucket's positions ascend,
+/// because the index is built in document order (`build_key_index`).
+///
 /// The string values of a key whose collation has no sort key
 /// ([`Slot::Collated`]) cannot be hashed at all; they live in `collated`, an
 /// index **ordered by the collation's `compare`**, one entry per class of
@@ -207,9 +214,44 @@ impl<'t> KeyIndexes<'t> {
 #[derive(Default)]
 pub(super) struct KeyIndex<'t> {
     nodes: Vec<Nav<'t>>,
+    strings: HashMap<Vec<u8>, Vec<(XmlValue, u32)>>,
     buckets: HashMap<Slot, Vec<(XmlValue, u32)>>,
     unhashed: Vec<(XmlValue, u32)>,
     collated: BTreeMap<Collated, Vec<(XmlValue, u32)>>,
+}
+
+/// The second argument of a `key()` call, as the lookup takes it.
+pub(super) enum Sought<'t> {
+    /// One item whose atomized value is one string-like value with the
+    /// item's text ([`Sought::lends_text`]), atomized only if the lookup needs
+    /// the value itself.
+    Item(XmlItem<Nav<'t>>),
+    /// The atomized value of the argument.
+    Values(Vec<XmlValue>),
+}
+
+impl<'t> Sought<'t> {
+    /// Whether the atomized value of `item` is one string-like value whose
+    /// text [`Sought::text`] gives without atomizing (XPath 2.0 §2.5.2): an
+    /// `xs:string`, `xs:anyURI` or `xs:untypedAtomic` value, or a node with no
+    /// type annotation, whose typed value is its string value (as
+    /// `xs:untypedAtomic`, or `xs:string` for a comment, a processing
+    /// instruction and a namespace node).
+    pub(super) fn lends_text(item: &XmlItem<Nav<'t>>) -> bool {
+        match item {
+            XmlItem::Node(nav) => super::content::is_untyped(nav),
+            XmlItem::Atomic(value) => is_string_like(unwrapped(value)),
+        }
+    }
+
+    /// The text of an item that [`Sought::lends_text`], borrowed where the
+    /// item holds it.
+    fn text<'i>(item: &'i XmlItem<Nav<'t>>) -> Cow<'i, str> {
+        match item {
+            XmlItem::Node(nav) => nav.value_ref(),
+            XmlItem::Atomic(value) => string_text(unwrapped(value)),
+        }
+    }
 }
 
 /// The hash class of a key value.
@@ -371,6 +413,113 @@ impl PartialEq for Collated {
 
 impl Eq for Collated {}
 
+impl<'t> KeyIndex<'t> {
+    /// Adds to `hits` the position of every node with a key value equal to
+    /// `value` (§16.3.2), in no particular order and possibly more than once.
+    fn find(
+        &self,
+        value: &XmlValue,
+        collation: &KeyCollation,
+        timezone: TimezoneOffset,
+        hits: &mut Vec<u32>,
+    ) {
+        let mut confirm = |bucket: &Vec<(XmlValue, u32)>| {
+            hits.extend(
+                bucket
+                    .iter()
+                    .filter(|(stored, _)| key_values_equal(stored, value, collation, timezone))
+                    .map(|(_, node)| *node),
+            );
+        };
+        // A value no hash was computed for may equal anything.
+        confirm(&self.unhashed);
+        // A string-like value under the codepoint collation: its bucket, found
+        // by the bytes of its text. Its entries are string-like, so each is
+        // equal to the value exactly when the codepoints are: nothing to
+        // confirm.
+        if let KeyCollation::Codepoint = collation {
+            let value = unwrapped(value);
+            if is_string_like(value) {
+                if let Some(bucket) = self.strings.get(string_text(value).as_bytes()) {
+                    hits.extend(bucket.iter().map(|(_, node)| *node));
+                }
+                return;
+            }
+        }
+        let Some(placement) = placement_of(value, collation, timezone) else {
+            return;
+        };
+        match placement.home {
+            Slot::Unhashed => {
+                // No hash for the sought value: every value is a candidate.
+                self.strings.values().for_each(&mut confirm);
+                self.buckets.values().for_each(&mut confirm);
+                self.collated.values().for_each(confirm);
+            }
+            // A string under a collation with sort keys: the bucket of its key.
+            Slot::String(bytes) => {
+                if let Some(bucket) = self.strings.get(&bytes) {
+                    confirm(bucket);
+                }
+            }
+            // A string under a collation without sort keys: the class of
+            // equal strings, found by binary search.
+            Slot::Collated(text) => {
+                if let Some(class) = collation
+                    .collated(text)
+                    .and_then(|probe| self.collated.get(&probe))
+                {
+                    confirm(class);
+                }
+            }
+            home => {
+                for slot in [Some(&home), placement.also.as_ref()].into_iter().flatten() {
+                    if let Some(bucket) = self.buckets.get(slot) {
+                        confirm(bucket);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The nodes of one `strings` bucket, in document order without
+    /// duplicates, restricted to the subtree of `top`. The bucket's positions
+    /// ascend (see [`KeyIndex`]), so a duplicate is next to its twin.
+    fn bucket_nodes(
+        &self,
+        bucket: Option<&Vec<(XmlValue, u32)>>,
+        top: Option<&Nav<'t>>,
+    ) -> XPathValue<Nav<'t>> {
+        let in_subtree = |node: &Nav<'t>| top.is_none_or(|top| has_ancestor_or_self(node, top));
+        match bucket.map(Vec::as_slice) {
+            None | Some([]) => XPathValue::Empty,
+            Some([(_, at)]) => {
+                let node = &self.nodes[*at as usize];
+                if in_subtree(node) {
+                    XPathValue::Item(XmlItem::Node(node.clone()))
+                } else {
+                    XPathValue::Empty
+                }
+            }
+            Some(bucket) => {
+                let mut items = Vec::with_capacity(bucket.len());
+                let mut last = None;
+                for &(_, at) in bucket {
+                    if last == Some(at) {
+                        continue;
+                    }
+                    last = Some(at);
+                    let node = &self.nodes[at as usize];
+                    if in_subtree(node) {
+                        items.push(XmlItem::Node(node.clone()));
+                    }
+                }
+                XPathValue::from_sequence(items)
+            }
+        }
+    }
+}
+
 impl<'a, 't> Transformation<'a, 't> {
     /// The nodes `key()` returns (§16.3.2): those of the document whose root is
     /// `root` that are matched by a declaration of `key` and have a key value
@@ -383,72 +532,55 @@ impl<'a, 't> Transformation<'a, 't> {
     pub(super) fn key_lookup(
         &self,
         key: KeyId,
-        sought: Vec<XmlValue>,
+        sought: Sought<'t>,
         root: &Nav<'t>,
         top: Option<&Nav<'t>>,
         caller: KeyCaller<'_, 't>,
-    ) -> Result<Vec<Nav<'t>>, XsltError> {
+    ) -> Result<XPathValue<Nav<'t>>, XsltError> {
         // "If the second argument is an empty sequence, the result of the
         // function will be an empty sequence."
-        if sought.is_empty() {
-            return Ok(Vec::new());
+        if matches!(&sought, Sought::Values(values) if values.is_empty()) {
+            return Ok(XPathValue::Empty);
         }
         let index = self.key_index(key, root, caller)?;
         let definition = self.sheet.key(key);
         let collation = self.key_collation(definition)?;
+        // One string under the codepoint collation, and no value that could
+        // equal anything: the nodes are those of the string's bucket, which
+        // are string-like values equal to it exactly when their codepoints
+        // are, already in document order. Only a node that gave two equal
+        // values appears twice, next to itself. (A string-like value keeps its
+        // text when the key is processed in backwards compatible mode.)
+        if let (Sought::Item(item), KeyCollation::Codepoint) = (&sought, &collation) {
+            if index.unhashed.is_empty() {
+                let text = Sought::text(item);
+                return Ok(index.bucket_nodes(index.strings.get(text.as_bytes()), top));
+            }
+        }
+        let values = match sought {
+            Sought::Item(item) => {
+                atomize_sequence(XPathValue::Item(item)).map_err(|e| self.xpath_error(e))?
+            }
+            Sought::Values(values) => values,
+        };
         let timezone = self.implicit_timezone();
         let mut hits: Vec<u32> = Vec::new();
-        for value in sought {
+        for value in values {
             let value = self.key_value(value, definition.compat);
-            let Some(placement) = placement_of(&value, &collation, timezone) else {
-                continue;
-            };
-            let mut confirm = |bucket: &Vec<(XmlValue, u32)>| {
-                hits.extend(
-                    bucket
-                        .iter()
-                        .filter(|(stored, _)| {
-                            key_values_equal(stored, &value, &collation, timezone)
-                        })
-                        .map(|(_, node)| *node),
-                );
-            };
-            // A value no hash was computed for may equal anything.
-            confirm(&index.unhashed);
-            match placement.home {
-                Slot::Unhashed => {
-                    // No hash for the sought value: every value is a candidate.
-                    index.buckets.values().for_each(&mut confirm);
-                    index.collated.values().for_each(confirm);
-                }
-                // A string under a collation without sort keys: the class of
-                // equal strings, found by binary search.
-                Slot::Collated(text) => {
-                    if let Some(class) = collation
-                        .collated(text)
-                        .and_then(|probe| index.collated.get(&probe))
-                    {
-                        confirm(class);
-                    }
-                }
-                home => {
-                    for slot in [Some(&home), placement.also.as_ref()].into_iter().flatten() {
-                        if let Some(bucket) = index.buckets.get(slot) {
-                            confirm(bucket);
-                        }
-                    }
-                }
-            }
+            index.find(&value, &collation, timezone, &mut hits);
         }
         hits.sort_unstable();
         hits.dedup();
         let nodes = hits.into_iter().map(|i| index.nodes[i as usize].clone());
-        Ok(match top {
+        Ok(XPathValue::from_sequence(match top {
             // "If the argument is present, the selected subtree is the set of
             // nodes that have $top as an ancestor-or-self node."
-            Some(top) => nodes.filter(|n| has_ancestor_or_self(n, top)).collect(),
-            None => nodes.collect(),
-        })
+            Some(top) => nodes
+                .filter(|n| has_ancestor_or_self(n, top))
+                .map(XmlItem::Node)
+                .collect(),
+            None => nodes.map(XmlItem::Node).collect(),
+        }))
     }
 
     /// The index of `key` over the document whose root is `root` — for a key
@@ -571,6 +703,9 @@ impl<'a, 't> Transformation<'a, 't> {
                     });
                     match placement.home {
                         Slot::Unhashed => index.unhashed.push((value, at)),
+                        Slot::String(bytes) => {
+                            index.strings.entry(bytes).or_default().push((value, at))
+                        }
                         Slot::Collated(text) => match collation.collated(text) {
                             Some(key) => index.collated.entry(key).or_default().push((value, at)),
                             // Not produced under the codepoint collation.
@@ -692,6 +827,18 @@ fn is_string_like(value: &XmlValue) -> bool {
             value.type_code,
             XmlTypeCode::AnyUri | XmlTypeCode::UntypedAtomic
         )
+}
+
+/// The text of a string-like value (`is_string_like`, not a union): borrowed
+/// where the value holds it as one string, else its string value.
+fn string_text(value: &XmlValue) -> Cow<'_, str> {
+    match &value.value {
+        XmlValueKind::UntypedAtomic(text)
+        | XmlValueKind::Atomic(XmlAtomicValue::String(text) | XmlAtomicValue::AnyUri(text)) => {
+            Cow::Borrowed(text)
+        }
+        _ => Cow::Owned(value.to_string_value()),
+    }
 }
 
 /// The value inside any number of union wrappers.
@@ -997,7 +1144,7 @@ pub(super) fn key_values_equal(
 ) -> bool {
     let (a, b) = (unwrapped(a), unwrapped(b));
     if is_string_like(a) && is_string_like(b) {
-        return collation.equals(&a.to_string_value(), &b.to_string_value());
+        return collation.equals(&string_text(a), &string_text(b));
     }
     eval_binary_with_timezone(BinaryOpKind::ValueEq, a, b, timezone)
         .is_ok_and(|equal| equal.as_boolean() == Some(true))
@@ -1058,7 +1205,7 @@ fn for_each_node<'t>(
 
 #[cfg(test)]
 mod tests {
-    use bumpalo::Bump;
+    use crate::Arena;
     use xsd_schema::namespace::NameTable;
 
     use crate::{Compiler, TransformOptions, XsltFunctions};
@@ -1079,7 +1226,7 @@ mod tests {
         let sheet = Compiler::new(&names, &functions)
             .compile_str(&main, "file:///keys/main.xsl")
             .expect("the stylesheet compiles");
-        let arena = Bump::new();
+        let arena = Arena::new();
         let run = sheet.transformation(&arena, TransformOptions::default());
         run.transform_source("file:///keys/in.xml", "<doc><r/><r/></doc>")
             .expect("the run succeeds");

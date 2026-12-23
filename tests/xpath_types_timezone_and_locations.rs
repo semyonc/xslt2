@@ -22,7 +22,7 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
+use xslt2::Arena;
 
 use xsd_schema::namespace::NameTable;
 use xslt2::error::codes;
@@ -128,7 +128,7 @@ fn run_with(version: XsdVersion, main: &str, source: &str, validation: SourceVal
         Ok(compiled) => compiled,
         Err(e) => return failed(e),
     };
-    let arena = Bump::new();
+    let arena = Arena::new();
     let transformation = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver);
@@ -619,7 +619,7 @@ fn run_basic(main: &str, implicit_timezone: Option<TimezoneOffset>) -> (String, 
     let compiled = Compiler::new(&names, &functions)
         .compile_str(main, "file:///fu/tz.xsl")
         .unwrap_or_else(|e| panic!("compiles: {e}"));
-    let arena = Bump::new();
+    let arena = Arena::new();
     let options = TransformOptions {
         implicit_timezone,
         base_output_uri: Some("file:///fu/out/".into()),
@@ -713,6 +713,54 @@ fn the_clock_is_stable_for_the_whole_transformation() {
     }
 }
 
+/// The same stability inside evaluations that other evaluations start (§5.4.3.2: the current date
+/// and time "does not change during the course of the transformation"; F&O §16.3: `current-date()`
+/// and `current-time()` are the date and the time of `current-dateTime()`): a stylesheet function
+/// called from a function in a predicate, a key's `use` expression evaluated while `key()` is
+/// called, a pattern predicate evaluated while a rule is chosen, and a global variable first read
+/// inside a function each see the instant and the implicit timezone of the expression that started
+/// them — compared as values, not as strings — with the option and without it.
+#[test]
+fn the_clock_is_the_same_in_nested_evaluations() {
+    let main = format!(
+        r#"<xsl:stylesheet version="2.0" xmlns:xsl="{NS}" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+             xmlns:t="urn:t" exclude-result-prefixes="xs t">
+             <xsl:output method="text"/>
+             <xsl:key name="k" match="d" use="t:now()"/>
+             <xsl:variable name="data"><d>1</d><d>2</d></xsl:variable>
+             <xsl:variable name="late" select="t:now(), current-date(), current-time(), implicit-timezone()"/>
+             <xsl:function name="t:now"><xsl:sequence select="current-dateTime()"/></xsl:function>
+             <xsl:function name="t:all"><xsl:sequence select="t:now(), current-date(), current-time(), implicit-timezone()"/></xsl:function>
+             <xsl:function name="t:outer"><xsl:sequence select="(1 to 3)[t:now() eq current-dateTime()], t:all()"/></xsl:function>
+             <xsl:function name="t:global"><xsl:sequence select="$late"/></xsl:function>
+             <xsl:template match="/">
+               <xsl:variable name="outer" select="t:outer()"/>
+               <xsl:value-of select="count($outer) = 7,
+                 deep-equal(subsequence($outer, 4), (current-dateTime(), current-date(), current-time(), implicit-timezone())),
+                 deep-equal(t:global(), (current-dateTime(), current-date(), current-time(), implicit-timezone())),
+                 count(key('k', current-dateTime(), $data)) = 2,
+                 current-date() eq xs:date(current-dateTime()), current-time() eq xs:time(current-dateTime())"/>
+               <xsl:apply-templates select="$data/d"/>
+             </xsl:template>
+             <xsl:template match="d[t:now() eq current-dateTime() and implicit-timezone() eq timezone-from-dateTime(t:now())]">
+               <xsl:value-of select="'', ., t:now() eq current-dateTime()"/>
+             </xsl:template>
+             <xsl:template match="d"><xsl:value-of select="'', ., 'unmatched'"/></xsl:template>
+           </xsl:stylesheet>"#
+    );
+    for offset in [
+        Some(TimezoneOffset::from_hm(9, 30)),
+        Some(TimezoneOffset::from_hm(-4, 0)),
+        None,
+    ] {
+        assert_eq!(
+            run_basic(&main, offset).0,
+            "true true true true true true 1 true 2 true",
+            "{offset:?}"
+        );
+    }
+}
+
 /// The host-side comparisons follow the same implicit timezone as the expressions: `xsl:sort`
 /// (§13.1.3: values "compared using the `lt` operator"), `key()` (§16.3.2: equal "under the rules
 /// appropriate to the XPath `eq` operator") and `xsl:for-each-group group-by` (§14.3: "the `eq`
@@ -759,7 +807,7 @@ fn an_implicit_timezone_out_of_range_is_refused() {
         .compile_str(&main, "file:///fu/tz.xsl")
         .expect("compiles");
     for minutes in [14 * 60 + 1, -(14 * 60) - 1] {
-        let arena = Bump::new();
+        let arena = Arena::new();
         let options = TransformOptions {
             implicit_timezone: Some(TimezoneOffset(minutes)),
             ..Default::default()
@@ -773,7 +821,7 @@ fn an_implicit_timezone_out_of_range_is_refused() {
         };
     }
     for minutes in [14 * 60, -(14 * 60)] {
-        let arena = Bump::new();
+        let arena = Arena::new();
         let options = TransformOptions {
             implicit_timezone: Some(TimezoneOffset(minutes)),
             ..Default::default()
@@ -785,13 +833,12 @@ fn an_implicit_timezone_out_of_range_is_refused() {
     }
 }
 
-/// Without the option the implicit timezone is the host's local offset, read once per
-/// transformation; with it, the option, whatever the host's. Checked in a child process of this
-/// test binary under each `TZ` (fixed-offset zones, no daylight saving: `Etc/GMT-5` is +05:00,
-/// `Etc/GMT+3` is -03:00).
+/// Without the option the implicit timezone is UTC, whatever the host's local offset; with it,
+/// the option. Checked in a child process of this test binary under each `TZ` (fixed-offset
+/// zones, no daylight saving: `Etc/GMT-5` is +05:00, `Etc/GMT+3` is -03:00).
 #[cfg(unix)]
 #[test]
-fn the_host_offset_is_the_default_and_the_option_overrides_it() {
+fn utc_is_the_default_whatever_the_host_and_the_option_overrides_it() {
     const CHILD: &str = "XSLT2_TEST_TZ_CHILD";
     let main = text_sheet(
         r#"<xsl:template match="/"><xsl:value-of select="implicit-timezone(),
@@ -799,10 +846,10 @@ fn the_host_offset_is_the_default_and_the_option_overrides_it() {
              xs:dateTime('2000-01-01T00:00:00') eq xs:dateTime('2000-01-01T00:00:00Z')"/></xsl:template>"#,
     );
     if let Ok(expected) = std::env::var(CHILD) {
-        let (host, fixed) = expected.split_once('/').expect("two expectations");
+        let (default, fixed) = expected.split_once('/').expect("two expectations");
         assert_eq!(
             run_basic(&main, None).0,
-            host,
+            default,
             "TZ={:?}",
             std::env::var("TZ")
         );
@@ -815,19 +862,16 @@ fn the_host_offset_is_the_default_and_the_option_overrides_it() {
         return;
     }
     let fixed = "PT2H PT2H false";
-    for (tz, host) in [
-        ("Etc/GMT-5", "PT5H PT5H false"),
-        ("Etc/GMT+3", "-PT3H -PT3H false"),
-        ("UTC", "PT0S PT0S true"),
-    ] {
+    let default = "PT0S PT0S true";
+    for tz in ["Etc/GMT-5", "Etc/GMT+3", "UTC"] {
         let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
             .args([
                 "--exact",
-                "the_host_offset_is_the_default_and_the_option_overrides_it",
+                "utc_is_the_default_whatever_the_host_and_the_option_overrides_it",
                 "--test-threads=1",
             ])
             .env("TZ", tz)
-            .env(CHILD, format!("{host}/{fixed}"))
+            .env(CHILD, format!("{default}/{fixed}"))
             .output()
             .expect("the child runs");
         assert!(
@@ -920,7 +964,7 @@ fn imports_under(main: &str, location: &str, dir: &str) -> Result<String, XsltEr
     let compiled = Compiler::schema_aware(&context, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(main)?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let transformation = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver);
@@ -981,7 +1025,7 @@ fn run_at(
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(main.0)
         .unwrap_or_else(|e| panic!("compiles: {e}"));
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)

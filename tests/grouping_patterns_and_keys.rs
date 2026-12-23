@@ -20,8 +20,8 @@
 
 mod common;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::{Compiler, TransformOptions, XsltError, XsltFunctions};
 
@@ -46,7 +46,7 @@ fn run(main: &str, source: &str) -> Result<String, XsltError> {
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///grouping/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///grouping/in.xml", &source)?;
@@ -112,7 +112,7 @@ fn joined(sizes: &[usize]) -> String {
 /// the `r` at 0, 300, 600, … in the flat document.
 #[test]
 fn a_positional_predicate_after_a_local_variable_is_linear() {
-    let matches = |i: usize| i % 3 == 0 && (i / 3) % 100 == 0;
+    let matches = |i: usize| i.is_multiple_of(3) && (i / 3).is_multiple_of(100);
     for (attribute, starting) in [("group-starting-with", true), ("group-ending-with", false)] {
         let main = sheet(&format!(
             r#"<xsl:template match="/">
@@ -443,7 +443,7 @@ fn run_with_messages(main: &str, source: &str) -> Result<(String, Vec<String>), 
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///grouping/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///grouping/in.xml", &source)?;

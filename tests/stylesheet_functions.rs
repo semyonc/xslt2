@@ -16,8 +16,8 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltError, XsltFunctions};
 
@@ -63,7 +63,7 @@ fn run_full(
         let compiled = Compiler::new(&names, &functions)
             .with_resolver(Arc::clone(&resolver))
             .compile_str(&main, "file:///functions/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, options)
             .with_resolver(resolver)
@@ -485,6 +485,240 @@ fn a_function_returns_a_sequence_not_a_tree() {
         run(&main, "<doc/>").unwrap(),
         r#"<out n="2" p="0"><a/><b/></out>"#
     );
+}
+
+// ── A body that is one xsl:sequence, and the required types ────────────────
+
+/// §10.3: the result of a function is "the sequence constructor that defines the value to be
+/// returned"; a body that is one `xsl:sequence` returns exactly the items its `select` gives
+/// (§11.9.1: "The items in the sequence that results from evaluating the select expression are
+/// added to the result sequence") — nodes by identity, atomic values, the empty sequence and a
+/// zero-length text node, which is still an item of a sequence (§5.7.1 drops it only from
+/// content). A template and a variable with `as` whose content is one `xsl:sequence` give the
+/// same.
+#[test]
+fn a_body_of_one_sequence_instruction_returns_its_items_as_they_are() {
+    let main = sheet(
+        r#"<xsl:variable name="zero" as="text()"><xsl:value-of select="''"/></xsl:variable>
+           <xsl:function name="f:nodes"><xsl:param name="d"/><xsl:sequence select="$d/doc/*"/></xsl:function>
+           <xsl:function name="f:atoms"><xsl:sequence select="1, 'a', 2.5, xs:date('2001-01-01')"/></xsl:function>
+           <xsl:function name="f:none" as="item()*"><xsl:sequence select="()"/></xsl:function>
+           <xsl:function name="f:zero"><xsl:sequence select="$zero"/></xsl:function>
+           <xsl:function name="f:mixed" as="item()+"><xsl:param name="d"/><xsl:sequence select="$d/doc/a/text(), $zero, 3"/></xsl:function>
+           <xsl:template name="t" as="item()*"><xsl:param name="d"/><xsl:sequence select="$d/doc/b, 'x'"/></xsl:template>
+           <xsl:template match="/">
+             <xsl:variable name="v" as="node()*"><xsl:sequence select="/doc/*"/></xsl:variable>
+             <xsl:variable name="t" as="item()*"><xsl:call-template name="t"><xsl:with-param name="d" select="/"/></xsl:call-template></xsl:variable>
+             <out><xsl:value-of select="count(f:nodes(/)), f:nodes(/)[1] is /doc/a, f:nodes(/)[2] is /doc/b,
+               string-join(for $x in f:atoms() return string($x), ','), f:atoms()[3] instance of xs:decimal,
+               count(f:none()), count(f:zero()), string-length(f:zero()), f:zero() instance of text(),
+               count(f:mixed(/)), f:mixed(/)[1] is /doc/a/text(), count($v), $v[2] is /doc/b,
+               count($t), $t[1] is /doc/b" separator="|"/></out>
+           </xsl:template>"#,
+    );
+    assert_eq!(
+        run(&main, "<doc><a>t</a><b/></doc>").unwrap(),
+        "<out>2|true|true|1,a,2.5,2001-01-01|true|0|1|0|true|3|true|2|true|2|true</out>"
+    );
+}
+
+/// An error raised by the one `xsl:sequence` of a function, of a variable with `as`, or of a
+/// template with `as` keeps its code and is reported at that instruction.
+#[test]
+fn an_error_of_the_one_sequence_instruction_keeps_its_code_and_location() {
+    let cases = [
+        (
+            r#"<xsl:function name="f:g">
+<xsl:sequence select="1 div 0"/></xsl:function>
+<xsl:template match="/"><out><xsl:value-of select="f:g()"/></out></xsl:template>"#,
+            "FOAR0001",
+        ),
+        (
+            r#"<xsl:template match="/"><xsl:variable name="v" as="xs:integer*">
+<xsl:sequence select="xs:integer('x')"/></xsl:variable><out><xsl:value-of select="$v"/></out></xsl:template>"#,
+            "FORG0001",
+        ),
+        (
+            r#"<xsl:template name="t" as="xs:integer">
+<xsl:sequence select="error(xs:QName('f:mine'), 'raised')"/></xsl:template>
+<xsl:template match="/"><out><xsl:call-template name="t"/></out></xsl:template>"#,
+            "mine",
+        ),
+    ];
+    for (body, code) in cases {
+        let error = error_of(&sheet(body));
+        assert!(error.code.ends_with(code), "{error}");
+        let location = error.location.as_ref().expect("the error has a location");
+        assert_eq!(location.line, 4, "{error}");
+    }
+}
+
+/// The required type of a variable (§9.3) checked with values that match it and values that do
+/// not, for the sequence types XPath 2.0 §2.5.4 defines: occurrence indicators ("`?` matches zero
+/// or one items", "`*` matches zero or more items", "`+` matches one or more items"), `item()`,
+/// `node()`, `element()` and `element(N)` ("matches an element node whose name is N …
+/// regardless of its type annotation or nilled property"), `attribute()` and `attribute(N)`,
+/// `empty-sequence()`, and atomic types, which an atomic value matches when "its type is T or
+/// is derived from T". A value that does not match is converted by the function conversion
+/// rules (XPath 2.0 §3.1.5): atomization, the cast of `xs:untypedAtomic`, numeric and URI
+/// promotion; otherwise XTTE0570.
+#[test]
+fn required_types_accept_matching_values_and_refuse_the_others() {
+    let source = r#"<doc x="1" n="7" xmlns:p="urn:p"><a>t</a><b/><p:a/></doc>"#;
+    let check = |as_type: &str, value: &str, extra: &str| -> String {
+        let main = sheet(&format!(
+            r#"<xsl:template match="/"><xsl:variable name="v" as="{as_type}" select="{value}" {extra}/><out><xsl:value-of
+                 select="count($v), for $x in $v return if ($x instance of node()) then name($x) else concat(string($x), ':', if ($x instance of xs:untypedAtomic) then 'u' else if ($x instance of xs:integer) then 'i' else if ($x instance of xs:decimal) then 'dec' else if ($x instance of xs:double) then 'dbl' else if ($x instance of xs:anyURI) then 'uri' else if ($x instance of xs:string) then 's' else 'o')" separator=" "/></out></xsl:template>"#
+        ));
+        match run(&main, source) {
+            Ok(out) => out,
+            Err(e) => e.code,
+        }
+    };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("item()*", "(1, /doc)", "", "<out>2 1:i doc</out>"),
+        ("item()*", "()", "", "<out>0</out>"),
+        ("item()", "1", "", "<out>1 1:i</out>"),
+        ("item()", "()", "", "XTTE0570"),
+        ("item()", "(1, 2)", "", "XTTE0570"),
+        ("item()?", "()", "", "<out>0</out>"),
+        ("item()?", "(1, 2)", "", "XTTE0570"),
+        ("item()+", "()", "", "XTTE0570"),
+        ("item()+", "(1, 2)", "", "<out>2 1:i 2:i</out>"),
+        (
+            "node()*",
+            "(/doc, /doc/a, /doc/@x)",
+            "",
+            "<out>3 doc a x</out>",
+        ),
+        ("node()*", "(/doc, 1)", "", "XTTE0570"),
+        ("node()", "/doc", "", "<out>1 doc</out>"),
+        ("element()", "/doc/a", "", "<out>1 a</out>"),
+        ("element()", "/doc/@x", "", "XTTE0570"),
+        ("element(*)+", "/doc/*", "", "<out>3 a b p:a</out>"),
+        ("element(a)*", "/doc/a", "", "<out>1 a</out>"),
+        ("element(a)*", "()", "", "<out>0</out>"),
+        ("element(a)*", "/doc/*", "", "XTTE0570"),
+        ("element(a)*", "/doc/@x", "", "XTTE0570"),
+        (
+            "element(p:a)",
+            "/doc/*[3]",
+            r#"xmlns:p="urn:p""#,
+            "<out>1 p:a</out>",
+        ),
+        (
+            "element(a)",
+            "/*:doc/*:a[2]",
+            r#"xpath-default-namespace="urn:p""#,
+            "<out>1 p:a</out>",
+        ),
+        (
+            "element(a)",
+            "/*:doc/*:a[1]",
+            r#"xpath-default-namespace="urn:p""#,
+            "XTTE0570",
+        ),
+        ("attribute()", "/doc/@x", "", "<out>1 x</out>"),
+        ("attribute()", "/doc/a", "", "XTTE0570"),
+        ("attribute(x)", "/doc/@x", "", "<out>1 x</out>"),
+        ("attribute(x)", "/doc/@n", "", "XTTE0570"),
+        (
+            "attribute(x)",
+            "/*:doc/@x",
+            r#"xpath-default-namespace="urn:p""#,
+            "<out>1 x</out>",
+        ),
+        ("empty-sequence()", "()", "", "<out>0</out>"),
+        ("empty-sequence()", "1", "", "XTTE0570"),
+        ("xs:integer", "1", "", "<out>1 1:i</out>"),
+        ("xs:integer", "xs:short(3)", "", "<out>1 3:i</out>"),
+        ("xs:integer", "/doc/@n", "", "<out>1 7:i</out>"),
+        ("xs:integer", "1.0", "", "XTTE0570"),
+        ("xs:integer", "'1'", "", "XTTE0570"),
+        ("xs:decimal+", "(1, 1.5)", "", "<out>2 1:i 1.5:dec</out>"),
+        ("xs:decimal", "1e0", "", "XTTE0570"),
+        ("xs:double", "1.5", "", "<out>1 1.5:dbl</out>"),
+        ("xs:double", "/doc/@n", "", "<out>1 7:dbl</out>"),
+        ("xs:double", "'1'", "", "XTTE0570"),
+        ("xs:string", "'a'", "", "<out>1 a:s</out>"),
+        ("xs:string", "xs:anyURI('u')", "", "<out>1 u:s</out>"),
+        ("xs:string", "/doc/a", "", "<out>1 t:s</out>"),
+        ("xs:string", "1", "", "XTTE0570"),
+        ("xs:anyURI", "xs:anyURI('u')", "", "<out>1 u:uri</out>"),
+        (
+            "xs:anyAtomicType*",
+            "(1, 'a', /doc/@n)",
+            "",
+            "<out>3 1:i a:s 7:u</out>",
+        ),
+        ("xs:untypedAtomic", "/doc/@n", "", "<out>1 7:u</out>"),
+        (
+            "xs:date?",
+            "xs:date('2001-01-01')",
+            "",
+            "<out>1 2001-01-01:o</out>",
+        ),
+        (
+            "xs:date?",
+            "xs:dateTime('2001-01-01T00:00:00')",
+            "",
+            "XTTE0570",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (as_type, value, extra, expected) in cases {
+        let got = check(as_type, value, extra);
+        if got != *expected {
+            wrong.push(format!(
+                "as=\"{as_type}\" select=\"{value}\" {extra}: {got} (expected {expected})"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The same checks apply where the value is a function's argument (XTTE0790) or result
+/// (XTTE0780), or a template's result (XTTE0505, §9.3).
+#[test]
+fn required_types_of_arguments_and_results_use_the_same_rules() {
+    let main = sheet(
+        r#"<xsl:function name="f:items" as="element(item)*"><xsl:param name="e" as="element(item)*"/><xsl:sequence select="$e"/></xsl:function>
+           <xsl:function name="f:dec" as="xs:decimal"><xsl:param name="d" as="xs:decimal"/><xsl:sequence select="$d * 2"/></xsl:function>
+           <xsl:function name="f:dbl" as="xs:double"><xsl:param name="d" as="xs:double"/><xsl:sequence select="$d"/></xsl:function>
+           <xsl:template name="t" as="xs:double"><xsl:sequence select="/doc/@n"/></xsl:template>
+           <xsl:template match="/"><out><xsl:value-of select="count(f:items(/doc/item)), f:dec(2), f:dec(xs:short(2)) instance of xs:decimal,
+             f:dbl(1.5) instance of xs:double, f:dbl(/doc/@n) instance of xs:double"
+             separator="|"/>|<xsl:variable name="t" as="item()"><xsl:call-template name="t"/></xsl:variable><xsl:value-of
+             select="$t instance of xs:double"/></out></xsl:template>"#,
+    );
+    assert_eq!(
+        run(&main, r#"<doc n="7"><item/><item/></doc>"#).unwrap(),
+        "<out>2|4|true|true|true|true</out>"
+    );
+    let with = |body: &str| {
+        sheet(&format!(
+            r#"<xsl:function name="f:items" as="element(item)*"><xsl:param name="e" as="element(item)*"/><xsl:sequence select="$e"/></xsl:function>
+               <xsl:function name="f:bad" as="element(item)*"><xsl:sequence select="/doc/@n"/></xsl:function>
+               <xsl:function name="f:dec" as="xs:decimal"><xsl:param name="d" as="xs:decimal"/><xsl:sequence select="$d"/></xsl:function>
+               <xsl:template name="t" as="xs:integer"><xsl:sequence select="'x'"/></xsl:template>
+               <xsl:template match="/"><out>{body}</out></xsl:template>"#
+        ))
+    };
+    for (body, code) in [
+        (
+            r#"<xsl:value-of select="count(f:items(/doc/@n))"/>"#,
+            "XTTE0790",
+        ),
+        (r#"<xsl:value-of select="f:dec(1e0)"/>"#, "XTTE0790"),
+        (
+            r#"<xsl:variable name="d" select="/"/><xsl:value-of select="count(f:items($d/doc/*))"/>"#,
+            "XTTE0790",
+        ),
+        (r#"<xsl:call-template name="t"/>"#, "XTTE0505"),
+    ] {
+        let error = run(&with(body), r#"<doc n="7"><item/><other/></doc>"#).unwrap_err();
+        assert_eq!(error.code, code, "{body}: {error}");
+    }
 }
 
 // ── The dynamic context of the body ─────────────────────────────────────────
@@ -1157,7 +1391,7 @@ fn the_stack_limit_is_configurable_and_conservative_on_other_threads() {
                 let names = NameTable::new();
                 let compiled =
                     Compiler::new(&names, &functions).compile_str(&main_for_thread, "urn:t")?;
-                let arena = Bump::new();
+                let arena = Arena::new();
                 let outcome = compiled
                     .transformation(&arena, options)
                     .transform_source("urn:in", "<doc/>")?;

@@ -13,10 +13,10 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::document::{build_typed_document, BufferDocumentOptions};
 use xsd_schema::namespace::NameTable;
 use xsd_schema::{SchemaSet, SchemaSetBuilder};
+use xslt2::Arena;
 
 use xslt2::error::codes;
 use xslt2::{
@@ -124,7 +124,7 @@ fn run_sa(
         Ok(compiled) => compiled,
         Err(e) => return (Err(e), Vec::new()),
     };
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled
         .transformation(&arena, options)
         .with_resolver(resolver);
@@ -136,7 +136,7 @@ fn run_sa(
     if let (Some(uri), Some(set)) = (uri, set) {
         let doc = build_typed_document(
             DOC.as_bytes(),
-            &arena,
+            arena.bump(),
             set,
             BufferDocumentOptions::default(),
         )
@@ -223,10 +223,10 @@ fn a_basic_processor_admits_doc_of_a_host_inserted_typed_tree_only_under_strip()
         let compiled = Compiler::new(&names, &functions)
             .compile_str(&main, MAIN)
             .unwrap();
-        let arena = Bump::new();
+        let arena = Arena::new();
         let doc = build_typed_document(
             DOC.as_bytes(),
-            &arena,
+            arena.bump(),
             &other,
             BufferDocumentOptions::default(),
         )
@@ -437,15 +437,14 @@ fn the_message_for_a_parameter_of_another_set_has_no_run_of_spaces() {
         .with_resolver(resolver)
         .compile_uri(MAIN)
         .unwrap();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let doc = build_typed_document(
         DOC.as_bytes(),
-        &arena,
+        arena.bump(),
         &other,
         BufferDocumentOptions::default(),
     )
     .unwrap();
-    let doc: &xsd_schema::document::BufferDocument<'_> = arena.alloc(doc);
     let value = xsd_schema::xpath::functions::XPathValue::from_node(doc.create_navigator());
     let e = compiled
         .transformation(&arena, TransformOptions::default())

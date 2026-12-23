@@ -40,13 +40,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::document::BufferDocument;
 use xsd_schema::navigator::DomNavigator;
-use xsd_schema::types::{DateTimeValue, TimezoneOffset};
+use xsd_schema::types::TimezoneOffset;
 use xsd_schema::xpath::functions::XPathValue;
 use xsd_schema::xpath::XmlItem;
 
+use crate::arena::Arena;
 use crate::error::{codes, XsltError};
 use crate::model::*;
 use crate::names::{QName, XSLT_NS};
@@ -194,9 +194,9 @@ pub struct TransformOptions {
     /// processor's own comparisons use it too: sort keys (`lt`), key values and grouping keys
     /// (`eq`).
     ///
-    /// §5.4.3.2: "The implicit timezone is implementation-defined"; `None` (the default) is the
-    /// host's local offset, read once, when the run first needs the clock. Either way it is one
-    /// value for the whole transformation — §5.4.3: "the following components defined in Section
+    /// §5.4.3.2: "The implicit timezone is implementation-defined"; `None` (the default) is UTC,
+    /// whatever the host's local offset: a host that wants its local time computes the offset
+    /// with its own time-zone library and sets it here. Either way it is one value for the whole transformation — §5.4.3: "the following components defined in Section
     /// 2.1.2 Dynamic Context must be stable: function implementations, current dateTime, implicit
     /// timezone, …" —, in every expression, template, stylesheet function and
     /// `xsl:result-document`.
@@ -204,7 +204,7 @@ pub struct TransformOptions {
     /// A timezone is within -14:00 and +14:00 (XML Schema 1.1 Part 2 §3.3.7); a run given one
     /// outside that range fails with FODT0003. Not affected: the XPath expressions `xsd-schema`
     /// evaluates during schema validation — XML Schema 1.1 assertions and type alternatives on
-    /// validated sources and constructed trees — which read the host's offset.
+    /// validated sources and constructed trees — whose implicit timezone is UTC.
     pub implicit_timezone: Option<TimezoneOffset>,
 }
 
@@ -292,6 +292,16 @@ pub const OTHER_THREAD_STACK_LIMIT: usize = 1024 * 1024;
 /// thread (but never more than half its stack); the reserve is one eighth of
 /// the thread's stack when that is more.
 const MIN_STACK_RESERVE: usize = 1024 * 1024;
+
+/// How many idle XPath sessions a run keeps (`Transformation::with_session`).
+/// A run needs one per level of evaluations nested inside evaluations, which
+/// is a handful unless the stylesheet recurses through stylesheet functions;
+/// after a deeper recursion unwinds, the sessions beyond this many are
+/// dropped, so that a run keeps the memory of 64 sessions and not of its
+/// deepest recursion (the engine's `XPathSession`: "a host that keeps
+/// sessions for nested evaluations keeps that much per session, and so bounds
+/// how many it keeps").
+const IDLE_SESSIONS: usize = 64;
 
 thread_local! {
     /// For a thread [`run_on_large_stack`] started: the stack position where
@@ -621,6 +631,9 @@ pub struct Transformation<'a, 't> {
     /// The regular expressions of `xsl:analyze-string` instructions whose
     /// `regex` or `flags` is computed, by effective value (`runtime/analyze.rs`).
     regexes: RefCell<analyze::RegexCache>,
+    /// The pictures `format-number` analysed, by decimal format and picture
+    /// text (`runtime/format.rs`).
+    pictures: RefCell<format::PictureCache>,
     /// The compiled regular expressions of `fn:matches`, `fn:replace` and
     /// `fn:tokenize`, lent to every evaluation of the run (`eval_expr`). The
     /// engine's own cache lasts one evaluation, and an instruction is evaluated
@@ -630,6 +643,17 @@ pub struct Transformation<'a, 't> {
     /// evaluations and is used by one thread at a time; bounded by the engine
     /// (`RegexCache::DEFAULT_CAPACITY` entries, least recently used dropped).
     xpath_regexes: xsd_schema::xpath::RegexCache,
+    /// The idle XPath sessions of the run (`Transformation::with_session`):
+    /// the storage of a dynamic context, kept from one evaluation to the next
+    /// instead of built and dropped for each, with the run's instant and
+    /// implicit timezone. An evaluation takes one and puts it back; one that
+    /// starts while others are in use takes another, so the stack holds as
+    /// many as evaluations were nested, up to [`IDLE_SESSIONS`]. Boxed, so
+    /// that taking one and putting it back moves a pointer, not the session:
+    /// unboxed, those two moves cost an evaluation with no variable more
+    /// instructions than the session saves it.
+    #[allow(clippy::vec_box)]
+    xpath_sessions: RefCell<Vec<Box<xsd_schema::xpath::XPathSession<Nav<'t>>>>>,
     /// What the call of each `id()` / `key()` pattern selects, per document
     /// (§5.5.2), computed on first use.
     id_key_selections: RefCell<patterns::IdKeySelections<'t>>,
@@ -652,9 +676,9 @@ pub struct Transformation<'a, 't> {
     depth: std::cell::Cell<usize>,
     /// The stack guard of the current run.
     stack: std::cell::Cell<StackGuard>,
-    /// The current dateTime and implicit timezone of this transformation,
-    /// fixed the first time an expression is evaluated (§5.4.3.2).
-    clock: std::cell::OnceCell<Option<(DateTimeValue, TimezoneOffset)>>,
+    /// The instant of this transformation (§5.4.3.2), read when its first
+    /// XPath session is made (`Transformation::instant`).
+    instant: std::cell::OnceCell<Option<std::time::SystemTime>>,
     #[allow(clippy::type_complexity)]
     message_sink: Option<Box<dyn Fn(&Message)>>,
     /// The final result trees `xsl:result-document` created during the
@@ -720,7 +744,7 @@ impl<'a> CompiledStylesheet<'a> {
     /// ([`Transformation::with_resolver`] gives it another).
     pub fn transformation<'t>(
         &'a self,
-        arena: &'t Bump,
+        arena: &'t Arena<'t>,
         options: TransformOptions,
     ) -> Transformation<'a, 't>
     where
@@ -738,7 +762,9 @@ impl<'a> CompiledStylesheet<'a> {
             keys: RefCell::new(keys::KeyIndexes::default()),
             scope_serials: std::cell::Cell::new(0),
             regexes: RefCell::new(analyze::RegexCache::default()),
+            pictures: RefCell::new(format::PictureCache::default()),
             xpath_regexes: xsd_schema::xpath::RegexCache::new(),
+            xpath_sessions: RefCell::new(Vec::new()),
             id_key_selections: RefCell::new(HashMap::new()),
             placements: RefCell::new(patterns::PlacementCache::default()),
             number_memos: RefCell::new(HashMap::new()),
@@ -750,7 +776,7 @@ impl<'a> CompiledStylesheet<'a> {
             terminated: RefCell::new(false),
             depth: std::cell::Cell::new(0),
             stack: std::cell::Cell::new(StackGuard::default()),
-            clock: std::cell::OnceCell::new(),
+            instant: std::cell::OnceCell::new(),
             message_sink: None,
             results: RefCell::new(results::FinalResults::default()),
             primary_written: std::cell::Cell::new(false),
@@ -982,7 +1008,8 @@ impl<'a, 't> Transformation<'a, 't> {
             self.validating(builder),
             crate::receiver::Annotations::of_copies(self.schema_set),
         )
-        .honouring_disabled_escaping();
+        .honouring_disabled_escaping()
+        .sending_whole_start_tags();
         // §3.6: `default-validation` "also determines the validation applied
         // to the implicit final result tree created in the absence of an
         // xsl:result-document instruction" — the principal module's, `strip`
@@ -1106,7 +1133,7 @@ impl<'a, 't> Transformation<'a, 't> {
                     format!("there is no template named {name} to start from"),
                 )
             })?;
-            return self.invoke_as(id, Vec::new(), cx, out, Invocation::InitialTemplate);
+            return self.invoke_as(id, &[], cx, out, Invocation::InitialTemplate);
         }
         if cx.item.is_none() {
             // A template named `xsl:initial-template` is the conventional
@@ -1114,7 +1141,7 @@ impl<'a, 't> Transformation<'a, 't> {
             // test stylesheets rely on it.
             let default_entry = QName::new(XSLT_NS, "initial-template");
             if let Some(id) = self.sheet.named_template(&default_entry) {
-                return self.invoke_as(id, Vec::new(), cx, out, Invocation::InitialTemplate);
+                return self.invoke_as(id, &[], cx, out, Invocation::InitialTemplate);
             }
             return Err(XsltError::new(
                 codes::XTDE0040,
@@ -1131,6 +1158,6 @@ impl<'a, 't> Transformation<'a, 't> {
             ));
         }
         let item = cx.item.clone().expect("checked");
-        self.apply_to_items(vec![item], cx.mode.clone(), Vec::new(), cx, out)
+        self.apply_to_items(vec![item], cx.mode.clone(), &[], cx, out)
     }
 }

@@ -11,8 +11,8 @@ mod common;
 
 use std::rc::Rc;
 
-use bumpalo::Bump;
 use xsd_schema::namespace::NameTable;
+use xslt2::Arena;
 
 use xslt2::collation::{Collation, HTML_ASCII_CASE_INSENSITIVE_URI};
 use xslt2::{Compiler, TransformOptions, XsltError, XsltFunctions};
@@ -53,7 +53,7 @@ fn run_with(
         let names = NameTable::new();
         let compiled =
             Compiler::new(&names, &functions).compile_str(&main, "file:///grouping/main.xsl")?;
-        let arena = Bump::new();
+        let arena = Arena::new();
         let outcome = compiled
             .transformation(&arena, TransformOptions::default())
             .transform_source("file:///grouping/in.xml", &source)?;

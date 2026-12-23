@@ -7,19 +7,79 @@
 //! function outside XPath 1.0 compatibility mode) and resolves what the
 //! stylesheet supplies — the decimal format, the static namespaces.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use xsd_schema::types::{XmlAtomicValue, XmlTypeCode, XmlValue, XmlValueKind};
 use xsd_schema::xpath::functions::XPathValue;
+use xsd_schema::xpath::XmlItem;
 
-use super::functions::{converts_to_string, describe_atoms, XsltEvaluator};
+use super::functions::{converts_to_string, describe_atoms, string_text, XsltEvaluator};
 use crate::error::{codes, XsltError};
 use crate::format_date::{
     self, calendar_by_designator, language_falls_back, Calendar, Date, DateTimeParts, Function,
     PictureError, Settings, Time,
 };
-use crate::format_number::{Numeric, Picture};
+use crate::format_number::{DecimalFormat, Numeric, Picture};
 use crate::functions::{expand_available_name, expand_name_argument, Unprefixed, XsltFn};
 use crate::names::QName;
 use crate::receiver::Nav;
+
+/// How many analysed pictures a [`PictureCache`] holds before it is emptied.
+const PICTURE_CACHE_CAPACITY: usize = 256;
+
+/// The pictures `format-number` has analysed in a run (§16.4.2, §16.4.3), by
+/// decimal format and picture text: the analysis depends on nothing else, and
+/// a stylesheet usually calls `format-number` with a few literal pictures for
+/// every item. A picture that does not satisfy the rules is not kept, so every
+/// call with it raises XTDE1310. Bounded as the regex cache of
+/// `xsl:analyze-string` is: once [`PICTURE_CACHE_CAPACITY`] pictures are
+/// kept, the next one empties it.
+#[derive(Default)]
+pub(super) struct PictureCache {
+    /// One table for each decimal format used, the format named by its
+    /// address in the compiled stylesheet, which outlives the run.
+    by_format: Vec<(usize, HashMap<String, Picture>)>,
+    /// The pictures kept, in all tables.
+    len: usize,
+}
+
+impl PictureCache {
+    /// `value` formatted with `picture` under `format`, analysing the picture
+    /// only if this run has not analysed it under `format` before. `Err` is
+    /// the XTDE1310 message.
+    fn format(
+        &mut self,
+        picture: &str,
+        format: &DecimalFormat,
+        value: &Numeric,
+    ) -> Result<String, String> {
+        let key = std::ptr::from_ref(format) as usize;
+        if let Some((_, table)) = self.by_format.iter().find(|(f, _)| *f == key) {
+            if let Some(analysed) = table.get(picture) {
+                return Ok(analysed.format(value, format));
+            }
+        }
+        let analysed = Picture::parse(picture, format)?;
+        let text = analysed.format(value, format);
+        if self.len >= PICTURE_CACHE_CAPACITY {
+            self.by_format.clear();
+            self.len = 0;
+        }
+        let index = match self.by_format.iter().position(|(f, _)| *f == key) {
+            Some(index) => index,
+            None => {
+                self.by_format.push((key, HashMap::new()));
+                self.by_format.len() - 1
+            }
+        };
+        self.by_format[index]
+            .1
+            .insert(picture.to_string(), analysed);
+        self.len += 1;
+        Ok(text)
+    }
+}
 
 impl<'t> XsltEvaluator<'_, '_, 't> {
     /// `format-number($value as numeric?, $picture as xs:string)` and the form
@@ -30,10 +90,19 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
     ) -> Result<XPathValue<Nav<'t>>, XsltError> {
         let mut args = args.into_iter();
         let value = self.numeric_argument(args.next().unwrap_or_else(XPathValue::empty))?;
-        let picture = self.string_argument(
-            args.next().unwrap_or_else(XPathValue::empty),
-            "the second argument of format-number() ($picture as xs:string)",
-        )?;
+        let picture_value = args.next().unwrap_or_else(XPathValue::empty);
+        // The usual picture, a string literal, is read where it is.
+        let owned;
+        let picture = match one_string(&picture_value) {
+            Some(text) => text,
+            None => {
+                owned = self.string_argument(
+                    picture_value,
+                    "the second argument of format-number() ($picture as xs:string)",
+                )?;
+                owned.as_str()
+            }
+        };
         let format = match args.next() {
             None => self.run.sheet.decimal_format(None),
             Some(name) => {
@@ -49,7 +118,7 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
                 // expanded-QName."
                 let (uri, local) =
                     expand_name_argument(&self.name_scope(), XsltFn::FormatNumber, &name)?;
-                let qname = QName::new(uri.as_str(), local);
+                let qname = QName::new(uri, local);
                 Some(self.run.sheet.decimal_format(Some(&qname)).ok_or_else(|| {
                     XsltError::new(
                         codes::XTDE1280,
@@ -62,9 +131,13 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
         };
         let format =
             format.ok_or_else(|| XsltError::internal("the unnamed decimal format is missing"))?;
-        let picture = Picture::parse(&picture, format)
+        let text = self
+            .run
+            .pictures
+            .borrow_mut()
+            .format(picture, format, &value)
             .map_err(|message| XsltError::new(codes::XTDE1310, message))?;
-        Ok(XPathValue::string(picture.format(&value, format)))
+        Ok(XPathValue::string(text))
     }
 
     /// `$value as numeric?`.
@@ -79,6 +152,24 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
     /// not numeric is XPTY0004. (With XPath 1.0 compatibility mode the engine
     /// has already replaced the value by `fn:number(V)`, an `xs:double`.)
     fn numeric_argument(&self, value: XPathValue<Nav<'t>>) -> Result<Numeric, XsltError> {
+        // One item that atomizes to one value — the usual argument — without
+        // the vector of atoms; a list-typed value takes the general path.
+        let value = match value {
+            XPathValue::Empty => return Ok(Numeric::Double(f64::NAN)),
+            XPathValue::Item(XmlItem::Atomic(atom)) if !holds_list(&atom) => {
+                return self.numeric_atom(&atom)
+            }
+            XPathValue::Item(XmlItem::Node(nav)) => {
+                match xsd_schema::xpath::atomize::atomize_node(&nav)
+                    .map_err(|e| self.run.xpath_error(e))?
+                {
+                    None => return Ok(Numeric::Double(f64::NAN)),
+                    Some(atom) if !holds_list(&atom) => return self.numeric_atom(&atom),
+                    Some(_) => XPathValue::Item(XmlItem::Node(nav)),
+                }
+            }
+            other => other,
+        };
         let atoms = xsd_schema::xpath::functions::atomize_sequence(value)
             .map_err(|e| self.run.xpath_error(e))?;
         let atom = match atoms.as_slice() {
@@ -95,10 +186,18 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
                 ))
             }
         };
-        let atom = match &atom.value {
-            XmlValueKind::Union(inner) => inner.as_ref(),
-            _ => atom,
-        };
+        self.numeric_atom(atom)
+    }
+
+    /// One atomic value of `$value as numeric?`: numeric, or untyped and cast
+    /// to `xs:double`; XPTY0004 otherwise.
+    fn numeric_atom(&self, atom: &XmlValue) -> Result<Numeric, XsltError> {
+        // A value of a union type is the value of the member type (XPath 2.0
+        // §2.5.2).
+        let mut atom = atom;
+        while let XmlValueKind::Union(inner) = &atom.value {
+            atom = inner;
+        }
         if let XmlValueKind::UntypedAtomic(_) = atom.value {
             let cast = xsd_schema::xpath::cast::cast_to(atom, XmlTypeCode::Double)
                 .map_err(|e| self.run.xpath_error(e))?;
@@ -195,7 +294,7 @@ impl<'t> XsltEvaluator<'_, '_, 't> {
             // (format-date-037).
             Some(text) => {
                 match expand_available_name(&self.name_scope(), text, Unprefixed::NoNamespace) {
-                    Ok((uri, local)) if uri.is_empty() => Some(local),
+                    Ok(("", local)) => Some(local),
                     Ok(_) => {
                         return Ok(Settings {
                             calendar: Calendar::Ad,
@@ -351,6 +450,31 @@ fn time(hour: u8, minute: u8, seconds: &str) -> Time {
 
 /// A numeric atomic value in its own type: `xs:double`, `xs:float`, or an
 /// `xs:decimal` / `xs:integer` (and their subtypes) as its exact decimal digits.
+/// The text of `value` when it is one string-like atomic value that a
+/// `xs:string` parameter accepts as it is (XPath 2.0 §3.1.5: `xs:string` and
+/// its subtypes, `xs:untypedAtomic`, `xs:anyURI`), borrowed.
+fn one_string<'v>(value: &'v XPathValue<Nav<'_>>) -> Option<&'v str> {
+    match value {
+        XPathValue::Item(XmlItem::Atomic(atom)) if converts_to_string(atom) => {
+            match string_text(atom) {
+                Some(Cow::Borrowed(text)) => Some(text),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `value` is a list value, possibly inside unions: atomizing it gives
+/// one atomic value for each member.
+fn holds_list(value: &XmlValue) -> bool {
+    match &value.value {
+        XmlValueKind::List { .. } => true,
+        XmlValueKind::Union(inner) => holds_list(inner),
+        _ => false,
+    }
+}
+
 fn numeric(value: &XmlValue) -> Option<Numeric> {
     match &value.value {
         XmlValueKind::Atomic(XmlAtomicValue::Double(x)) => Some(Numeric::Double(*x)),

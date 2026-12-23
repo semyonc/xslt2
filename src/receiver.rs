@@ -15,6 +15,7 @@
 //! and [`Receiver::append_copy`] appends a new node that is a deep copy of it
 //! (`xsl:copy`, `xsl:copy-of`, §11.9) — never by the receiver guessing.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 #[cfg(test)]
 use std::collections::HashMap;
@@ -25,7 +26,8 @@ use xsd_schema::document::{
     serialize, BufferDocNavigator, BufferDocument, BufferDocumentBuilder, BufferDocumentError,
     BufferDocumentOptions, CopySource, DocumentKind, NamespaceFixup, NodeSchemaBinding,
 };
-use xsd_schema::ids::TypeKey;
+use xsd_schema::ids::{NameId, TypeKey};
+use xsd_schema::namespace::{well_known, NameTable, QNameIds};
 use xsd_schema::navigator::{DomNavigator, DomNodeType, NamespaceAxisScope, TypedValue};
 use xsd_schema::parser::frames::SimpleTypeVariety;
 use xsd_schema::types::value::{XmlAtomicValue, XmlValue, XmlValueKind};
@@ -48,7 +50,7 @@ use crate::store::{DocId, DocumentStore};
 pub type Nav<'t> = BufferDocNavigator<'t>;
 
 /// An element or attribute name, in the shape [`BufferDocumentBuilder`] wants.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Name {
     /// Local part.
     pub local: String,
@@ -56,16 +58,25 @@ pub struct Name {
     pub uri: String,
     /// Preferred prefix; namespace fixup may replace it.
     pub prefix: String,
+    /// The ids of the three strings in a name table, for a name the compiler
+    /// made ([`interned`](Self::interned)); read with [`ids_in`](Self::ids_in).
+    ids: Option<NameIds>,
+}
+
+/// The ids of a [`Name`] and the table they belong to, which is compared by
+/// address and never read through.
+#[derive(Clone, Copy, Debug)]
+struct NameIds {
+    table: *const NameTable,
+    local: NameId,
+    uri: NameId,
+    prefix: NameId,
 }
 
 impl Name {
     /// A name in no namespace.
     pub fn local(local: &str) -> Self {
-        Self {
-            local: local.to_string(),
-            uri: String::new(),
-            prefix: String::new(),
-        }
+        Self::qualified("", local, "")
     }
 
     /// A prefixed name in a namespace.
@@ -74,17 +85,167 @@ impl Name {
             local: local.to_string(),
             uri: uri.to_string(),
             prefix: prefix.to_string(),
+            ids: None,
+        }
+    }
+
+    /// [`qualified`](Self::qualified), with the ids of the name in `names`: for
+    /// a name a stylesheet holds and constructs nodes with again and again.
+    /// `names` is the compiled stylesheet's table, which outlives it.
+    pub fn interned(names: &NameTable, prefix: &str, local: &str, uri: &str) -> Self {
+        Self {
+            ids: Some(NameIds {
+                table: names,
+                local: names.add(local),
+                uri: names.add(uri),
+                prefix: names.add(prefix),
+            }),
+            ..Self::qualified(prefix, local, uri)
         }
     }
 
     /// The name of the node at a navigator's cursor.
     pub fn of<N: DomNavigator>(nav: &N) -> Self {
-        Self {
-            local: nav.local_name().to_string(),
-            uri: nav.namespace_uri().to_string(),
-            prefix: nav.prefix().to_string(),
+        Self::qualified(nav.prefix(), nav.local_name(), nav.namespace_uri())
+    }
+
+    /// The ids of the name in `names`, when it has any there: those it was made
+    /// with when they are this table's, otherwise those its strings have. The
+    /// table is only read.
+    fn ids_in<'t>(&self, names: &'t NameTable) -> Option<QNameIds<'t>> {
+        match self.ids {
+            Some(ids) if std::ptr::eq(ids.table, names) => Some(QNameIds {
+                names,
+                local_name: ids.local,
+                namespace_uri: ids.uri,
+                prefix: ids.prefix,
+            }),
+            _ => known_ids(names, &self.local, &self.uri, &self.prefix),
         }
     }
+}
+
+/// The ids of a name all of whose strings `names` holds already.
+fn known_ids<'t>(
+    names: &'t NameTable,
+    local: &str,
+    uri: &str,
+    prefix: &str,
+) -> Option<QNameIds<'t>> {
+    Some(QNameIds {
+        names,
+        local_name: names.get(local)?,
+        namespace_uri: names.get(uri)?,
+        prefix: names.get(prefix)?,
+    })
+}
+
+/// The name of an open element or pending attribute of the
+/// [`ComplexContentNormalizer`].
+///
+/// A name the destination's table does not hold yet stays a string until the
+/// start tag is passed on. The table lives as long as the compiled stylesheet
+/// and never forgets, and a pending name may not get that far: a later
+/// attribute replaces it, or namespace fixup gives it another prefix.
+#[derive(Clone)]
+enum TagName<'t> {
+    /// Ids of the destination's name table ([`Receiver::start_tag_names`]).
+    Ids(QNameIds<'t>),
+    /// The strings: for a destination that takes a start tag event by event,
+    /// and for a name its table does not hold.
+    Text(Name),
+}
+
+impl<'t> TagName<'t> {
+    /// The ids in `names`, the destination's table, which the name is added to
+    /// if it is new there: for a name that is being passed on.
+    fn intern(&self, names: &'t NameTable) -> QNameIds<'t> {
+        match self {
+            TagName::Ids(ids) => *ids,
+            TagName::Text(name) => QNameIds::intern(names, &name.local, &name.uri, &name.prefix),
+        }
+    }
+
+    fn local(&self) -> &str {
+        match self {
+            TagName::Ids(ids) => ids.names.resolve_ref(ids.local_name),
+            TagName::Text(name) => &name.local,
+        }
+    }
+
+    fn uri(&self) -> &str {
+        match self {
+            TagName::Ids(ids) => ids.names.resolve_ref(ids.namespace_uri),
+            TagName::Text(name) => &name.uri,
+        }
+    }
+
+    fn prefix(&self) -> &str {
+        match self {
+            TagName::Ids(ids) => ids.names.resolve_ref(ids.prefix),
+            TagName::Text(name) => &name.prefix,
+        }
+    }
+
+    /// Whether the name is in no namespace and has no prefix.
+    fn is_unqualified(&self) -> bool {
+        match self {
+            TagName::Ids(ids) => {
+                ids.namespace_uri == well_known::EMPTY && ids.prefix == well_known::EMPTY
+            }
+            TagName::Text(name) => name.uri.is_empty() && name.prefix.is_empty(),
+        }
+    }
+
+    /// Whether the two are the same expanded name (the prefix aside).
+    fn same_expanded_name(&self, other: &TagName<'t>) -> bool {
+        match (self, other) {
+            // Both are of the destination's one table.
+            (TagName::Ids(a), TagName::Ids(b)) => {
+                a.local_name == b.local_name && a.namespace_uri == b.namespace_uri
+            }
+            _ => self.local() == other.local() && self.uri() == other.uri(),
+        }
+    }
+
+    fn set_prefix(&mut self, prefix: &str) {
+        if self.prefix() == prefix {
+            return;
+        }
+        match self {
+            TagName::Ids(ids) => match ids.names.get(prefix) {
+                Some(id) => ids.prefix = id,
+                None => *self = TagName::Text(Name::qualified(prefix, self.local(), self.uri())),
+            },
+            TagName::Text(name) => {
+                name.prefix = prefix.to_string();
+                name.ids = None;
+            }
+        }
+    }
+
+    /// The name as the events carry it.
+    fn to_name(&self) -> Cow<'_, Name> {
+        match self {
+            TagName::Ids(_) => Cow::Owned(Name::qualified(self.prefix(), self.local(), self.uri())),
+            TagName::Text(name) => Cow::Borrowed(name),
+        }
+    }
+}
+
+/// A namespace binding a container of the normalizer holds, prefix → URI:
+/// borrowed from the destination's name table where that holds it.
+type Binding<'t> = (Cow<'t, str>, Cow<'t, str>);
+
+/// One whole start tag after normalization and namespace fixup, for a
+/// destination that takes it at once ([`Receiver::start_tag`]).
+pub struct WholeStartTag<'e, 't> {
+    name: QNameIds<'t>,
+    /// The namespace declarations, prefix → URI, as ids of the same table.
+    declarations: &'e [(NameId, NameId)],
+    attributes: &'e [PendingAttribute<'t>],
+    /// The values of the attributes, one after the other.
+    values: &'e str,
 }
 
 /// The namespace **nodes** of an existing element, prefix → URI.
@@ -150,7 +311,7 @@ fn namespace_nodes_and_undeclarations_of(
 /// suite's reference results were produced with (`namespace-2614`, `namespace-2001`,
 /// `namespace-alias-1903`); an unprefixed name, which has no prefix to derive
 /// from, becomes `ns_0`.
-fn invented_prefix(requested: &str, keep: &[(String, String)], fixup: &NamespaceFixup) -> String {
+fn invented_prefix(requested: &str, keep: &[(&str, &str)], fixup: &NamespaceFixup) -> String {
     let stem = if requested.is_empty() {
         "ns"
     } else {
@@ -426,6 +587,36 @@ pub trait Receiver<'t> {
     ) -> Result<(), XsltError>;
     /// No more attributes or namespaces on the open element.
     fn end_start_tag(&mut self) -> Result<(), XsltError>;
+
+    /// Opens an untyped element with the name of the element `source`, as
+    /// `xsl:copy` does: [`start_element`](Receiver::start_element) without the
+    /// detour of the name's strings where the receiver keeps name ids.
+    fn start_element_like(&mut self, source: &Nav<'t>) -> Result<(), XsltError> {
+        self.start_element(&Name::of(source), None, false)
+    }
+
+    /// The name table of a destination that takes whole start tags
+    /// ([`start_tag`](Receiver::start_tag)), `None` for one that takes them
+    /// event by event.
+    ///
+    /// Asked once, before the first event. Only a destination that builds an
+    /// untyped tree may answer with a table: what a start tag does not carry —
+    /// validation boundaries, bindings — it must be free to ignore.
+    fn start_tag_names(&self) -> Option<&'t NameTable> {
+        None
+    }
+
+    /// One whole start tag, in place of [`start_element`](Receiver::start_element),
+    /// its [`namespace`](Receiver::namespace) and [`attribute`](Receiver::attribute)
+    /// events and [`end_start_tag`](Receiver::end_start_tag). Sent only to a
+    /// receiver whose [`start_tag_names`](Receiver::start_tag_names) is a table,
+    /// with names of that table; the events may still come instead.
+    fn start_tag(&mut self, _tag: &WholeStartTag<'_, 't>) -> Result<(), XsltError> {
+        Err(XsltError::internal(
+            "a whole start tag sent to a receiver that takes events",
+        ))
+    }
+
     /// Character data.
     fn text(&mut self, s: &str, disable_escaping: bool) -> Result<(), XsltError>;
     /// A comment node.
@@ -468,6 +659,17 @@ pub trait Receiver<'t> {
     /// document content the parent decides, hence the no-op default.
     fn element_base_uri(&mut self, _uri: &str) -> Result<(), XsltError> {
         Ok(())
+    }
+
+    /// Whether [`element_base_uri`](Receiver::element_base_uri) has any effect
+    /// here, so that `xsl:copy` can leave out finding the base URI of the node
+    /// it copies, which walks up the ancestors of every element it is asked
+    /// for.
+    ///
+    /// `true` unless the receiver is known to discard the URI. A `xml:base`
+    /// attribute is copied like any other attribute either way.
+    fn needs_element_base_uri(&self) -> bool {
+        true
     }
 
     /// `inherit-namespaces="no"` on the instruction that created the element
@@ -827,6 +1029,10 @@ impl<'t> Receiver<'t> for TemporaryOutputState<'_, 't> {
         self.out.start_element(name, binding, nilled)
     }
 
+    fn start_element_like(&mut self, source: &Nav<'t>) -> Result<(), XsltError> {
+        self.out.start_element_like(source)
+    }
+
     fn namespace(&mut self, prefix: &str, uri: &str) -> Result<(), XsltError> {
         self.out.namespace(prefix, uri)
     }
@@ -870,6 +1076,10 @@ impl<'t> Receiver<'t> for TemporaryOutputState<'_, 't> {
 
     fn element_base_uri(&mut self, uri: &str) -> Result<(), XsltError> {
         self.out.element_base_uri(uri)
+    }
+
+    fn needs_element_base_uri(&self) -> bool {
+        self.out.needs_element_base_uri()
     }
 
     fn no_inherit_namespaces(&mut self) -> Result<(), XsltError> {
@@ -916,22 +1126,16 @@ impl<'t> Receiver<'t> for TemporaryOutputState<'_, 't> {
 #[derive(Default)]
 struct Open<'t> {
     /// The element's name; `None` for the document level.
-    name: Option<Name>,
+    name: Option<TagName<'t>>,
     binding: Option<NodeSchemaBinding>,
     nilled: bool,
     /// The validation boundary the element's instruction announced
     /// ([`Receiver::validation_boundary`]), passed on just before the element
     /// when its start tag is flushed.
     boundary: Option<Boundary>,
-    /// Namespace nodes seen for this element, not yet flushed.
-    namespaces: Vec<(String, String)>,
-    /// Attributes seen for this element, not yet flushed, each with what it
-    /// keeps of is-id and is-idrefs without a binding (an attribute a `strip`
-    /// copy made untyped; [`Receiver::element_id`],
-    /// [`Receiver::attribute_idrefs`]).
-    /// A `preserve` copy's attribute also carries its source, passed on with
-    /// [`Receiver::attribute_copied_from`].
-    attributes: Vec<Attribute<'t>>,
+    /// The namespace nodes seen for this element. (Its attributes are the
+    /// normalizer's, [`ComplexContentNormalizer::attributes`].)
+    namespaces: Vec<Binding<'t>>,
     /// What the element keeps of its own is-id and is-idrefs without a
     /// binding (an element a `strip` copy made untyped; [`Receiver::element_id`],
     /// [`Receiver::element_idrefs`]), passed on after its attributes.
@@ -1053,15 +1257,26 @@ fn with_declarations(outer: &PrefixedScope, declared: &[(String, String)]) -> Pr
     scope.into()
 }
 
-/// One buffered attribute of an open start tag: its name, value and binding, what it keeps of is-id
-/// and is-idrefs without a binding (a `strip` copy's), and the node a `preserve` copy copied.
-type Attribute<'t> = (
-    Name,
-    String,
-    Option<NodeSchemaBinding>,
-    Kept,
-    Option<Nav<'t>>,
-);
+/// One buffered attribute of the start tag being built.
+struct PendingAttribute<'t> {
+    name: TagName<'t>,
+    /// Where its value is in [`ComplexContentNormalizer::values`].
+    value: std::ops::Range<usize>,
+    /// What only a typed or copied attribute has.
+    typed: Option<Box<TypedAttribute<'t>>>,
+}
+
+/// The part of a buffered attribute a plain untyped one does without.
+struct TypedAttribute<'t> {
+    binding: Option<NodeSchemaBinding>,
+    /// What it keeps of is-id and is-idrefs without a binding (an attribute a
+    /// `strip` copy made untyped; [`Receiver::element_id`],
+    /// [`Receiver::attribute_idrefs`]).
+    kept: Kept,
+    /// The node a `preserve` copy copied, passed on with
+    /// [`Receiver::attribute_copied_from`].
+    source: Option<Nav<'t>>,
+}
 
 impl Open<'_> {
     /// A container that inherits, which is the default everywhere.
@@ -1145,6 +1360,21 @@ struct DocumentMark {
 pub struct ComplexContentNormalizer<'t, R: Receiver<'t>> {
     out: R,
     stack: Vec<Open<'t>>,
+    /// The name table of a destination that takes whole start tags, when the
+    /// pipeline was told to send them
+    /// ([`sending_whole_start_tags`](Self::sending_whole_start_tags)).
+    whole_tags: Option<&'t NameTable>,
+    /// The attributes seen for the innermost element, in their final order,
+    /// until its start tag is flushed. One list is enough: a start tag is
+    /// flushed before a child is opened, so only the innermost is ever pending.
+    attributes: Vec<PendingAttribute<'t>>,
+    /// The values of `attributes`, and what is left of those that a later
+    /// attribute of the same name replaced ([`replace_value`](Self::replace_value)).
+    values: String,
+    /// How many bytes of `values` belong to no attribute any more.
+    discarded: usize,
+    /// The declarations of the start tag being passed on.
+    declarations: Vec<(NameId, NameId)>,
     /// Buffered text, merged and flushed at the next structural event.
     text: String,
     text_pending: bool,
@@ -1188,6 +1418,11 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
         Self {
             out,
             stack: vec![Open::inheriting()],
+            whole_tags: None,
+            attributes: Vec::new(),
+            values: String::new(),
+            discarded: 0,
+            declarations: Vec::new(),
             text: String::new(),
             text_pending: false,
             fixup: NamespaceFixup::new(),
@@ -1209,6 +1444,47 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
     pub fn honouring_disabled_escaping(mut self) -> Self {
         self.honour_disabled_escaping = true;
         self
+    }
+
+    /// Sends each normalized start tag as one [`Receiver::start_tag`] when the
+    /// destination takes it ([`Receiver::start_tag_names`]): for the pipeline
+    /// that builds a final result tree. To be called before the first event.
+    pub fn sending_whole_start_tags(mut self) -> Self {
+        self.whole_tags = self.out.start_tag_names();
+        self
+    }
+
+    /// `name` as this pipeline keeps it.
+    fn tag_name(&self, name: &Name) -> TagName<'t> {
+        match self.whole_tags.and_then(|names| name.ids_in(names)) {
+            Some(ids) => TagName::Ids(ids),
+            None => TagName::Text(name.clone()),
+        }
+    }
+
+    /// The name of the node `nav`, as this pipeline keeps it: its own ids when
+    /// its tree is over the destination's table.
+    fn tag_name_of(&self, nav: &Nav<'t>) -> TagName<'t> {
+        let ids = self.whole_tags.and_then(|names| match nav.name_ids(names) {
+            Some(ids) => Some(QNameIds { names, ..ids }),
+            None => known_ids(names, nav.local_name(), nav.namespace_uri(), nav.prefix()),
+        });
+        match ids {
+            Some(ids) => TagName::Ids(ids),
+            None => TagName::Text(Name::of(nav)),
+        }
+    }
+
+    /// A namespace binding as this pipeline keeps it.
+    fn binding(&self, prefix: &str, uri: &str) -> Binding<'t> {
+        let text = |s: &str| match self.whole_tags {
+            Some(names) => match names.get(s) {
+                Some(id) => Cow::Borrowed(names.resolve_ref(id)),
+                None => Cow::Owned(s.to_string()),
+            },
+            None => Cow::Owned(s.to_string()),
+        };
+        (text(prefix), text(uri))
     }
 
     /// Whether the innermost container being built is a document node, so
@@ -1261,19 +1537,26 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
             return Ok(());
         }
         self.text_pending = false;
-        let text = std::mem::take(&mut self.text);
-        let disabled = std::mem::take(&mut self.disabled);
-        if text.is_empty() {
+        if self.text.is_empty() {
+            self.disabled.clear();
             return Ok(());
         }
         self.flush_start_tag()?;
         self.forward_documents(self.stack.len())?;
         self.top().children_started = true;
-        if disabled.is_empty() {
-            return self.out.text(&text, false);
-        }
+        self.emit_text()?;
+        // Emptied, not given away: the next text node is collected in it.
+        self.text.clear();
+        self.disabled.clear();
+        Ok(())
+    }
+
+    /// Passes the buffered text on, one call per run of equally-flagged
+    /// characters.
+    fn emit_text(&mut self) -> Result<(), XsltError> {
+        let text = self.text.as_str();
         let mut at = 0;
-        for (start, end) in disabled {
+        for &(start, end) in &self.disabled {
             if start > at {
                 self.out.text(&text[at..start], false)?;
             }
@@ -1292,6 +1575,88 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
         if !self.in_element() || self.stack.last().expect("checked").flushed {
             return Ok(());
         }
+        if let Some(names) = self.whole_tags.filter(|_| self.needs_no_fixup()) {
+            let open = self.stack.last_mut().expect("checked");
+            open.flushed = true;
+            let name = open.name.as_ref().expect("an element has a name");
+            let name = name.intern(names);
+            // Nothing is declared; `end_element` pops the scope of every element.
+            self.fixup.push_scope(&[]);
+            self.forward_documents(self.stack.len() - 1)?;
+            self.declarations.clear();
+            return self.send_start_tag(names, name);
+        }
+        self.flush_start_tag_with_fixup()
+    }
+
+    /// Whether the pending start tag can go out whole and namespace fixup
+    /// (§5.7.3) would leave it as it is: the element and its attributes are in
+    /// no namespace, it has no namespace node, no default namespace is in scope
+    /// that would have to be undeclared, nothing of its parent's is withheld
+    /// from it ([`withheld_bindings`](Self::withheld_bindings)), and it carries
+    /// nothing a [`WholeStartTag`] does not.
+    ///
+    /// What the flush records of a copied element for its children
+    /// (`Open::fixup_name`, `fixup_nodes`, `owns_default`) is then the default:
+    /// it has no namespace node of its own.
+    fn needs_no_fixup(&self) -> bool {
+        let depth = self.stack.len();
+        let (element, parent) = (&self.stack[depth - 1], &self.stack[depth - 2]);
+        element.namespaces.is_empty()
+            && element.name.as_ref().is_some_and(TagName::is_unqualified)
+            && !element.parent_withholds
+            && !(element.copied
+                && parent.copied
+                && (parent.fixup_name
+                    || parent.owns_default
+                    || !parent.fixup_nodes.is_empty()
+                    || !element.undeclared.is_empty()))
+            && self.attributes.iter().all(|a| a.name.is_unqualified())
+            && self.fixup.in_scope("") == Some("")
+            && self.is_plain()
+    }
+
+    /// Whether the pending start tag carries nothing but names, declarations
+    /// and values, which is all a [`WholeStartTag`] holds.
+    fn is_plain(&self) -> bool {
+        let open = self
+            .stack
+            .last()
+            .expect("the document level is never popped");
+        open.binding.is_none()
+            && !open.nilled
+            && open.source.is_none()
+            && open.kept.id.is_none()
+            && !open.kept.idrefs
+            && self.attributes.iter().all(|a| a.typed.is_none())
+    }
+
+    /// Passes the pending element on as one [`WholeStartTag`] with the (final)
+    /// name `name` and the namespace declarations in `declarations`.
+    fn send_start_tag(
+        &mut self,
+        names: &'t NameTable,
+        name: QNameIds<'t>,
+    ) -> Result<(), XsltError> {
+        for attribute in &mut self.attributes {
+            if let TagName::Text(_) = attribute.name {
+                attribute.name = TagName::Ids(attribute.name.intern(names));
+            }
+        }
+        self.out.start_tag(&WholeStartTag {
+            name,
+            declarations: &self.declarations,
+            attributes: &self.attributes,
+            values: &self.values,
+        })?;
+        self.attributes.clear();
+        self.clear_values();
+        Ok(())
+    }
+
+    /// [`flush_start_tag`](Self::flush_start_tag) in the general case.
+    #[inline(never)]
+    fn flush_start_tag_with_fixup(&mut self) -> Result<(), XsltError> {
         // The bindings this element must not inherit from its parent
         // (`withheld_bindings`), taken out of scope *before* fixup runs, so that
         // fixup (§5.7.3) re-declares on this element exactly the ones its own
@@ -1308,24 +1673,23 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
         }
         let open = self.stack.last_mut().expect("checked");
         open.flushed = true;
-        let mut name = open.name.clone().unwrap_or_default();
-        let binding = open.binding;
-        let nilled = open.nilled;
-        let boundary = open.boundary;
-        let mut keep: Vec<(String, String)> = open.namespaces.clone();
+        let requested = open.name.clone().expect("an element has a name");
+        let mut name = requested.clone();
+        let mut keep: Vec<(&str, &str)> = open
+            .namespaces
+            .iter()
+            .map(|(prefix, uri)| (&**prefix, &**uri))
+            .collect();
         // §5.7.1: the element has no namespace node with no name, so a default
         // namespace already in scope in the result tree must be undeclared.
         // Upstream fixup reads a `("", "")` entry as exactly that request and
         // drops it again when no default is in scope. The guard is for the one
         // shape that would contradict it — an unprefixed name *in* a namespace
         // has a default-namespace node by definition.
-        let name_has_a_default = name.prefix.is_empty() && !name.uri.is_empty();
+        let name_has_a_default = name.prefix().is_empty() && !name.uri().is_empty();
         if (open.no_default || default_withheld) && !name_has_a_default {
-            keep.push((String::new(), String::new()));
+            keep.push(("", ""));
         }
-        let attrs: Vec<Attribute<'t>> = std::mem::take(&mut open.attributes);
-        let element_kept = std::mem::take(&mut open.kept);
-        let element_source = open.source.take();
 
         // §11.7: "If a namespace prefix is mapped to a particular namespace URI
         // using the xsl:namespace instruction, or by using xsl:copy or
@@ -1335,26 +1699,24 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
         // namespace node wins and the element's own prefix is re-derived; the
         // engine used to drop the explicit node instead. §11.7's own example is
         // `namespace-2615`'s stylesheet.
-        if !name.uri.is_empty() {
-            if let Some((_, bound)) = keep.iter().find(|(prefix, _)| *prefix == name.prefix) {
-                if *bound != name.uri {
-                    name.prefix = invented_prefix(&name.prefix, &keep, &self.fixup);
+        if !name.uri().is_empty() {
+            if let Some((_, bound)) = keep.iter().find(|(prefix, _)| *prefix == name.prefix()) {
+                if *bound != name.uri() {
+                    let invented = invented_prefix(name.prefix(), &keep, &self.fixup);
+                    name.set_prefix(&invented);
                 }
             }
         }
 
-        let attr_names: Vec<(&str, &str)> = attrs
+        let attr_names: Vec<(&str, &str)> = self
+            .attributes
             .iter()
-            .map(|(n, _, _, _, _)| (n.prefix.as_str(), n.uri.as_str()))
+            .map(|a| (a.name.prefix(), a.name.uri()))
             .collect();
-        let keep_refs: Vec<(&str, &str)> =
-            keep.iter().map(|(p, u)| (p.as_str(), u.as_str())).collect();
         // Pushes the scope it computes; `end_element` pops it.
-        let (mut decls, fixed) = self.fixup.declarations_for(
-            (name.prefix.as_str(), name.uri.as_str()),
-            &attr_names,
-            &keep_refs,
-        );
+        let (mut decls, fixed) =
+            self.fixup
+                .declarations_for((name.prefix(), name.uri()), &attr_names, &keep);
         if !withheld.is_empty() {
             // One scope per element, as `end_element` expects. A withheld
             // binding that fixup did not re-declare becomes an undeclaration
@@ -1378,45 +1740,34 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
             self.fixup.push_scope(&merged);
             decls = merged;
         }
+        for (attribute, (prefix, _)) in self.attributes.iter_mut().zip(&fixed) {
+            attribute.name.set_prefix(prefix);
+        }
 
-        self.forward_documents(self.stack.len() - 1)?;
-        if let Some(boundary) = boundary {
-            self.out.validation_boundary(boundary)?;
-        }
-        self.out.start_element(&name, binding, nilled)?;
-        for (prefix, uri) in &decls {
-            self.out.namespace(prefix, uri)?;
-        }
-        let open = self.stack.last_mut().expect("checked");
-        open.declared = decls;
         if open.copied {
             // What a copied element has of its own besides the namespace nodes
             // it copied: the nodes its (final) name and attribute names need,
             // which fixup produced — or, for the default namespace, the one an
             // unprefixed name in a namespace has by definition.
-            let copied_prefix = |namespaces: &[(String, String)], prefix: &str| -> bool {
-                namespaces.iter().any(|(copied, _)| copied == prefix)
-            };
-            open.owns_default = name_has_a_default || copied_prefix(&open.namespaces, "");
-            let name_is_own = !name.prefix.is_empty()
-                && !name.uri.is_empty()
-                && name.prefix != "xml"
-                && !copied_prefix(&open.namespaces, &name.prefix);
-            let name_kept = open
-                .name
-                .as_ref()
-                .is_some_and(|requested| requested.prefix == name.prefix);
+            let copied_prefix =
+                |prefix: &str| open.namespaces.iter().any(|(copied, _)| copied == prefix);
+            open.owns_default = name_has_a_default || copied_prefix("");
+            let name_is_own = !name.prefix().is_empty()
+                && !name.uri().is_empty()
+                && name.prefix() != "xml"
+                && !copied_prefix(name.prefix());
+            let name_kept = requested.prefix() == name.prefix();
             open.fixup_name = name_is_own && name_kept;
             let mut fixup_nodes: Vec<(String, String)> = Vec::new();
             if name_is_own && !name_kept {
-                fixup_nodes.push((name.prefix.clone(), name.uri.clone()));
+                fixup_nodes.push((name.prefix().to_string(), name.uri().to_string()));
             }
             for (prefix, uri) in &fixed {
                 if prefix.is_empty()
                     || uri.is_empty()
                     || prefix == "xml"
-                    || (name_is_own && *prefix == name.prefix)
-                    || copied_prefix(&open.namespaces, prefix)
+                    || (name_is_own && *prefix == name.prefix())
+                    || copied_prefix(prefix)
                     || fixup_nodes.iter().any(|(seen, _)| seen == prefix)
                 {
                     continue;
@@ -1425,30 +1776,68 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
             }
             open.fixup_nodes = fixup_nodes;
         }
-        for ((name, value, binding, kept, source), (prefix, _)) in attrs.iter().zip(fixed.iter()) {
-            let fixed_name = Name {
-                local: name.local.clone(),
-                uri: name.uri.clone(),
-                prefix: prefix.clone(),
+
+        self.forward_documents(self.stack.len() - 1)?;
+        match self.whole_tags {
+            Some(names) if self.is_plain() => {
+                self.declarations.clear();
+                self.declarations.extend(
+                    decls
+                        .iter()
+                        .map(|(prefix, uri)| (names.add(prefix), names.add(uri))),
+                );
+                self.top().declared = decls;
+                self.send_start_tag(names, name.intern(names))
+            }
+            _ => self.send_events(&name, decls),
+        }
+    }
+
+    /// Passes the pending element on event by event: its boundary, its name,
+    /// its declarations `decls`, its attributes and what they keep of a source.
+    fn send_events(
+        &mut self,
+        name: &TagName<'t>,
+        decls: Vec<(String, String)>,
+    ) -> Result<(), XsltError> {
+        let open = self.stack.last_mut().expect("checked");
+        let kept = std::mem::take(&mut open.kept);
+        let source = open.source.take();
+        if let Some(boundary) = open.boundary {
+            self.out.validation_boundary(boundary)?;
+        }
+        self.out
+            .start_element(&name.to_name(), open.binding, open.nilled)?;
+        for (prefix, uri) in &decls {
+            self.out.namespace(prefix, uri)?;
+        }
+        open.declared = decls;
+        for attribute in self.attributes.drain(..) {
+            let value = &self.values[attribute.value];
+            let name = attribute.name.to_name();
+            let Some(typed) = attribute.typed else {
+                self.out.attribute(&name, value, None)?;
+                continue;
             };
-            self.out.attribute(&fixed_name, value, *binding)?;
-            if let Some(id) = &kept.id {
+            self.out.attribute(&name, value, typed.binding)?;
+            if let Some(id) = &typed.kept.id {
                 self.out.element_id(id)?;
             }
-            if kept.idrefs {
+            if typed.kept.idrefs {
                 self.out.attribute_idrefs()?;
             }
-            if let Some(source) = source {
+            if let Some(source) = &typed.source {
                 self.out.attribute_copied_from(source)?;
             }
         }
-        if let Some(id) = &element_kept.id {
+        self.clear_values();
+        if let Some(id) = &kept.id {
             self.out.element_id(id)?;
         }
-        if element_kept.idrefs {
+        if kept.idrefs {
             self.out.element_idrefs()?;
         }
-        if let Some(source) = &element_source {
+        if let Some(source) = &source {
             self.out.element_copied_from(source)?;
         }
         self.out.end_start_tag()
@@ -1518,14 +1907,15 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
             element
                 .namespaces
                 .iter()
-                .any(|(prefix, uri)| *prefix == name.prefix && *uri != name.uri)
+                .any(|(prefix, uri)| *prefix == name.prefix() && *uri != name.uri())
         });
         let rebinds_identically = |prefix: &str, uri: &str| {
             element
                 .namespaces
                 .iter()
                 .any(|(own, own_uri)| own == prefix && own_uri == uri)
-                || (!renamed && name.is_some_and(|name| name.prefix == prefix && name.uri == uri))
+                || (!renamed
+                    && name.is_some_and(|name| name.prefix() == prefix && name.uri() == uri))
         };
         if let Some(parent_scope) = parent_scope {
             let withheld = parent_scope
@@ -1541,8 +1931,8 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
         let mut withheld: Vec<(String, String)> = Vec::new();
         if parent.fixup_name {
             if let Some(own) = parent.name.as_ref() {
-                if !rebinds_identically(&own.prefix, &own.uri) {
-                    withheld.push((own.prefix.clone(), own.uri.clone()));
+                if !rebinds_identically(own.prefix(), own.uri()) {
+                    withheld.push((own.prefix().to_string(), own.uri().to_string()));
                 }
             }
         }
@@ -1596,11 +1986,12 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
         scope
     }
 
-    /// Records one attribute, last-wins on a duplicate expanded name; `id` is the
-    /// id it keeps without a binding (see `Open::attributes`).
+    /// Records one attribute, last-wins on a duplicate expanded name: the value
+    /// and what comes with it are the later one's, the place and the prefix the
+    /// earlier one's.
     fn push_attribute(
         &mut self,
-        name: &Name,
+        name: TagName<'t>,
         value: &str,
         binding: Option<NodeSchemaBinding>,
         kept: Kept,
@@ -1611,7 +2002,7 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
                 codes::XTDE0420,
                 format!(
                     "attribute {:?} cannot be a child of a document node",
-                    name.local
+                    name.local()
                 ),
             ));
         }
@@ -1620,26 +2011,82 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
                 codes::XTDE0410,
                 format!(
                     "attribute {:?} follows a node that is neither an attribute nor a namespace",
-                    name.local
+                    name.local()
                 ),
             ));
         }
-        let open = self.top();
-        if let Some(slot) = open
+        let plain = binding.is_none() && source.is_none() && kept.id.is_none() && !kept.idrefs;
+        let typed = (!plain).then(|| {
+            Box::new(TypedAttribute {
+                binding,
+                kept,
+                source,
+            })
+        });
+        let earlier = self
             .attributes
-            .iter_mut()
-            .find(|(n, _, _, _, _)| n.local == name.local && n.uri == name.uri)
-        {
-            slot.1 = value.to_string();
-            slot.2 = binding;
-            slot.3 = kept;
-            slot.4 = source;
-        } else {
-            open.attributes
-                .push((name.clone(), value.to_string(), binding, kept, source));
+            .iter()
+            .position(|a| a.name.same_expanded_name(&name));
+        match earlier {
+            Some(index) => {
+                self.replace_value(index, value);
+                self.attributes[index].typed = typed;
+            }
+            None => {
+                let value = self.store_value(value);
+                self.attributes
+                    .push(PendingAttribute { name, value, typed });
+            }
         }
-        open.last_atomic = false;
+        self.top().last_atomic = false;
         Ok(())
+    }
+
+    /// Gives the pending attribute at `index` the value `value`.
+    ///
+    /// The space of the value it had is taken back at once when that is the last
+    /// one in `values`, and otherwise when more of `values` is discarded than in
+    /// use: an attribute may be set any number of times before its start tag is
+    /// passed on.
+    fn replace_value(&mut self, index: usize, value: &str) {
+        /// Not worth compacting for.
+        const SMALL: usize = 4096;
+        let old = self.attributes[index].value.clone();
+        if old.end == self.values.len() {
+            self.values.truncate(old.start);
+        } else {
+            self.discarded += old.len();
+            // Empty until the new value is in place, so compacting drops it.
+            self.attributes[index].value = 0..0;
+            if self.discarded > SMALL && self.discarded > self.values.len() / 2 {
+                let mut kept = String::with_capacity(self.values.len() - self.discarded);
+                for attribute in &mut self.attributes {
+                    let start = kept.len();
+                    kept.push_str(&self.values[attribute.value.clone()]);
+                    attribute.value = start..kept.len();
+                }
+                self.values = kept;
+                self.discarded = 0;
+            }
+        }
+        self.attributes[index].value = self.store_value(value);
+    }
+
+    /// Puts `value` at the end of `values` and returns where it is. An empty one
+    /// is nowhere: its place would be lost when a value before it is taken back.
+    fn store_value(&mut self, value: &str) -> std::ops::Range<usize> {
+        if value.is_empty() {
+            return 0..0;
+        }
+        let start = self.values.len();
+        self.values.push_str(value);
+        start..self.values.len()
+    }
+
+    /// Empties `values`, once its attributes are passed on.
+    fn clear_values(&mut self) {
+        self.values.clear();
+        self.discarded = 0;
     }
 
     /// Records one namespace node; duplicates collapse, conflicts are XTDE0430.
@@ -1690,7 +2137,7 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
                 .stack
                 .last()
                 .and_then(|open| open.name.as_ref())
-                .is_some_and(|name| name.uri.is_empty())
+                .is_some_and(|name| name.uri().is_empty())
         {
             return Err(XsltError::new(
                 codes::XTDE0440,
@@ -1700,6 +2147,7 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
                 ),
             ));
         }
+        let binding = self.binding(prefix, uri);
         let open = self.top();
         if let Some((_, existing)) = open.namespaces.iter().find(|(p, _)| p == prefix) {
             if existing == uri {
@@ -1712,7 +2160,7 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
                 ),
             ));
         }
-        open.namespaces.push((prefix.to_string(), uri.to_string()));
+        open.namespaces.push(binding);
         if prefix.is_empty() {
             open.no_default = false;
         }
@@ -1921,7 +2369,7 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
         // Only a typed node can be nilled; asking an untyped one would
         // still cost a typed-value computation.
         let nilled = binding.is_some() && matches!(nav.typed_value(), TypedValue::Nilled);
-        self.start_element(&Name::of(nav), binding, nilled)?;
+        self.open_element(self.tag_name_of(nav), binding, nilled)?;
         self.top().copied = true;
         match carry {
             Carry::Ids => self.top().kept = kept_of_element(nav),
@@ -1962,17 +2410,16 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
                 let (prefix, uri) = (nav.local_name().to_string(), nav.value());
                 self.namespace(&prefix, &uri)
             }
-            DomNodeType::Comment => self.comment(&nav.value()),
+            DomNodeType::Comment => self.comment(&nav.value_ref()),
             DomNodeType::ProcessingInstruction => {
                 let (target, data) = (nav.local_name().to_string(), nav.value());
                 self.pi(&target, &data)
             }
-            _ => self.text(&nav.value(), false),
+            _ => self.text(&nav.value_ref(), false),
         }
     }
 
     fn copy_attribute(&mut self, nav: &Nav<'t>, carry: Carry) -> Result<(), XsltError> {
-        let value = nav.value();
         // A `strip` copy keeps the is-id and is-idrefs its source has (`kept_of_attribute`); a
         // `preserve` copy keeps its binding and names its source, should a `strip` boundary
         // downstream take the binding away.
@@ -1985,7 +2432,42 @@ impl<'t, R: Receiver<'t>> ComplexContentNormalizer<'t, R> {
             },
         };
         self.flush_text()?;
-        self.push_attribute(&Name::of(nav), &value, binding, kept, source)
+        let name = self.tag_name_of(nav);
+        self.push_attribute(name, &nav.value_ref(), binding, kept, source)
+    }
+
+    /// The start of an element, made by an instruction or a copy.
+    fn open_element(
+        &mut self,
+        name: TagName<'t>,
+        binding: Option<NodeSchemaBinding>,
+        nilled: bool,
+    ) -> Result<(), XsltError> {
+        self.flush_text()?;
+        self.flush_start_tag()?;
+        let parent = self.top();
+        parent.children_started = true;
+        parent.last_atomic = false;
+        // §5.7.1: with `inherit-namespaces="no"` on the parent's instruction
+        // this element gets none of the parent's namespace nodes, so it starts
+        // out with no namespace node with no name — a default namespace the
+        // parent declared has to be undeclared here, which a default namespace
+        // of this element's own clears again — and with none of the parent's
+        // prefixed ones either (`parent_withholds`, applied at flush time).
+        // Only the default-namespace half shows in XML 1.0 output (§5.7.3's
+        // note); the prefixed half shows on the `namespace` axis of the tree.
+        let parent_withholds = !parent.inherit;
+        let boundary = self.pending_boundary.take();
+        self.stack.push(Open {
+            name: Some(name),
+            binding,
+            nilled,
+            boundary,
+            no_default: parent_withholds,
+            parent_withholds,
+            ..Open::inheriting()
+        });
+        Ok(())
     }
 }
 
@@ -2040,36 +2522,23 @@ impl<'t, R: Receiver<'t>> Receiver<'t> for ComplexContentNormalizer<'t, R> {
         binding: Option<NodeSchemaBinding>,
         nilled: bool,
     ) -> Result<(), XsltError> {
-        self.flush_text()?;
-        self.flush_start_tag()?;
-        let parent = self.top();
-        parent.children_started = true;
-        parent.last_atomic = false;
-        // §5.7.1: with `inherit-namespaces="no"` on the parent's instruction
-        // this element gets none of the parent's namespace nodes, so it starts
-        // out with no namespace node with no name — a default namespace the
-        // parent declared has to be undeclared here, which a default namespace
-        // of this element's own clears again — and with none of the parent's
-        // prefixed ones either (`parent_withholds`, applied at flush time).
-        // Only the default-namespace half shows in XML 1.0 output (§5.7.3's
-        // note); the prefixed half shows on the `namespace` axis of the tree.
-        let parent_withholds = !parent.inherit;
-        let boundary = self.pending_boundary.take();
-        self.stack.push(Open {
-            name: Some(name.clone()),
-            binding,
-            nilled,
-            boundary,
-            no_default: parent_withholds,
-            parent_withholds,
-            ..Open::inheriting()
-        });
-        Ok(())
+        self.open_element(self.tag_name(name), binding, nilled)
+    }
+
+    fn start_element_like(&mut self, source: &Nav<'t>) -> Result<(), XsltError> {
+        self.open_element(self.tag_name_of(source), None, false)
     }
 
     fn namespace(&mut self, prefix: &str, uri: &str) -> Result<(), XsltError> {
         self.flush_text()?;
         self.push_namespace(prefix, uri)
+    }
+
+    /// An element in content takes its base URI from its parent (§11.9.1), and
+    /// [`element_base_uri`](Receiver::element_base_uri) is the no-op default
+    /// here.
+    fn needs_element_base_uri(&self) -> bool {
+        false
     }
 
     fn no_inherit_namespaces(&mut self) -> Result<(), XsltError> {
@@ -2084,7 +2553,7 @@ impl<'t, R: Receiver<'t>> Receiver<'t> for ComplexContentNormalizer<'t, R> {
         binding: Option<NodeSchemaBinding>,
     ) -> Result<(), XsltError> {
         self.flush_text()?;
-        self.push_attribute(name, value, binding, Kept::default(), None)
+        self.push_attribute(self.tag_name(name), value, binding, Kept::default(), None)
     }
 
     /// A no-op: the normalizer decides where the start tag ends, because an
@@ -2197,6 +2666,8 @@ impl<'t, R: Receiver<'t>> Receiver<'t> for ComplexContentNormalizer<'t, R> {
 /// transformation's pipelines (`runtime::validate::Validating`).
 pub struct ResultBuilder<'t> {
     builder: BufferDocumentBuilder<'t>,
+    /// The tree has no schema set, so none of its nodes is typed.
+    untyped: bool,
     pending: Option<(Name, Option<NodeSchemaBinding>, bool)>,
     decls: Vec<(String, String)>,
     /// The pending element's attributes, each with whether it keeps the is-idrefs property without
@@ -2243,6 +2714,7 @@ impl<'t> ResultBuilder<'t> {
             .map_err(|e| XsltError::internal(format!("could not start a result tree: {e}")))?;
         Ok(Self {
             builder,
+            untyped: schema_set.is_none(),
             pending: None,
             decls: Vec::new(),
             attrs: Vec::new(),
@@ -2303,6 +2775,16 @@ impl<'t> ResultBuilder<'t> {
     }
 
     /// The finished document.
+    /// Adds a text node whose value is the zero-length string, which
+    /// [`text`](Receiver::text) never does: only a parentless text node may be
+    /// empty (Data Model §6.7.1), so only the holder of one is built with it.
+    fn empty_text(&mut self) -> Result<(), XsltError> {
+        self.flush()?;
+        self.text_nodes += 1;
+        self.text_len = None;
+        self.builder.empty_text().map_err(build_error)
+    }
+
     pub fn finish(self) -> Result<BufferDocument<'t>, XsltError> {
         self.finish_with_marks().map(|(doc, _)| doc)
     }
@@ -2426,6 +2908,33 @@ impl<'t> Receiver<'t> for ResultBuilder<'t> {
 
     fn end_start_tag(&mut self) -> Result<(), XsltError> {
         self.flush()
+    }
+
+    /// A builder over a schema set is given typed nodes, whose events carry
+    /// more than a [`WholeStartTag`].
+    fn start_tag_names(&self) -> Option<&'t NameTable> {
+        self.untyped.then(|| self.builder.names())
+    }
+
+    fn start_tag(&mut self, tag: &WholeStartTag<'_, 't>) -> Result<(), XsltError> {
+        self.flush()?;
+        self.text_len = None;
+        let names = self.builder.names();
+        let elem = self
+            .builder
+            .start_element_interned(tag.name, tag.declarations)
+            .map_err(build_error)?;
+        for attribute in tag.attributes {
+            self.builder
+                .attribute_interned(
+                    attribute.name.intern(names),
+                    &tag.values[attribute.value.clone()],
+                )
+                .map_err(build_error)?;
+        }
+        self.builder.end_of_attributes();
+        self.open.push(elem);
+        Ok(())
     }
 
     /// Files the pending element under `id` in the id index of the tree (`file_id`).
@@ -2762,8 +3271,10 @@ pub fn serialize_document(doc: &BufferDocument<'_>) -> Result<String, XsltError>
 pub struct SequenceCollector<'s, 't> {
     store: &'s RefCell<DocumentStore<'t>>,
     items: Vec<XmlItem<Nav<'t>>>,
-    /// The nested pipeline building the current construction group.
-    nested: Option<ComplexContentNormalizer<'t, Validating<'s, 't>>>,
+    /// The nested pipeline building the current construction group. Boxed: a
+    /// collector lives on the host stack of every instruction that evaluates a
+    /// sequence constructor, at each level of a recursion.
+    nested: Option<Box<ComplexContentNormalizer<'t, Validating<'s, 't>>>>,
     /// The validator a `strict` boundary in a group validates with
     /// ([`with_validator`](Self::with_validator)).
     validator: Option<&'s SchemaValidator<'s>>,
@@ -2776,9 +3287,6 @@ pub struct SequenceCollector<'s, 't> {
     base_uri: Option<String>,
     /// How many containers (elements and document nodes) are open.
     depth: usize,
-    /// How many zero-length text nodes the sequence had that are not in
-    /// [`items`](Self::items) — see [`zero_length_text_nodes`](Self::zero_length_text_nodes).
-    zero_length_texts: usize,
     /// A boundary announced while no group is open: it is the next group's
     /// (`Receiver::validation_boundary`).
     pending_boundary: Option<Boundary>,
@@ -2810,7 +3318,6 @@ impl<'s, 't> SequenceCollector<'s, 't> {
             group: GroupKind::Element,
             base_uri: None,
             depth: 0,
-            zero_length_texts: 0,
             pending_boundary: None,
             validator: None,
             constraints: None,
@@ -2846,48 +3353,6 @@ impl<'s, 't> SequenceCollector<'s, 't> {
             .with_value_constraints(self.constraints)
     }
 
-    /// How many items of the sequence were zero-length text nodes, which
-    /// [`items`](Self::items) does not hold.
-    ///
-    /// §11.4: "It is possible to construct text nodes whose string value is
-    /// zero-length. A zero-length text node, when atomized, produces a
-    /// zero-length string. However, zero-length text nodes are ignored when
-    /// they appear in a sequence that is used to form the content of a node" —
-    /// so in a *sequence* (§11.4.2 `<xsl:text/>`, §11.4.3 `xsl:value-of`) such
-    /// a node is an item like any other. It cannot be kept as one: the
-    /// upstream `BufferDocumentBuilder` builds no text node with an empty
-    /// value (`text` only buffers, and `flush_text` adds a node only when the
-    /// buffer is not empty), so there is no `BufferDocument` node to point at.
-    /// Instead the collector counts them, and a caller that passes the
-    /// sequence on to another receiver unchanged — a template with `as`, the
-    /// sequence constructor of `xsl:perform-sort` — passes them on as
-    /// zero-length [`text`](Receiver::text) events after the items
-    /// ([`replay_zero_length_text_nodes`](Self::replay_zero_length_text_nodes)).
-    /// There §5.7.1 and §5.7.2 drop them, as the spec says, and the initial
-    /// template's result notes that it is not empty (§2.4).
-    ///
-    /// What this does not cover — a sequence that becomes an XPath value (a
-    /// variable, parameter or function result with `as`, a sort or key
-    /// value) — still loses them: `count()` of such a value, its type check
-    /// (`as="text()"`) and its atomization (`as="xs:string"`) see one item
-    /// fewer per zero-length text node.
-    pub(crate) fn zero_length_text_nodes(&self) -> usize {
-        self.zero_length_texts
-    }
-
-    /// Passes the zero-length text nodes of the sequence on to `out`, as
-    /// zero-length [`text`](Receiver::text) events — see
-    /// [`zero_length_text_nodes`](Self::zero_length_text_nodes).
-    pub(crate) fn replay_zero_length_text_nodes(
-        count: usize,
-        out: &mut dyn Receiver<'t>,
-    ) -> Result<(), XsltError> {
-        for _ in 0..count {
-            out.text("", false)?;
-        }
-        Ok(())
-    }
-
     /// The collected sequence.
     pub fn into_items(self) -> Vec<XmlItem<Nav<'t>>> {
         self.items
@@ -2904,7 +3369,7 @@ impl<'s, 't> SequenceCollector<'s, 't> {
         if let Some(boundary) = self.pending_boundary.take() {
             nested.validation_boundary(boundary)?;
         }
-        self.nested = Some(nested);
+        self.nested = Some(Box::new(nested));
         self.group = group;
         self.base_uri = None;
         Ok(())
@@ -3016,6 +3481,32 @@ impl<'s, 't> SequenceCollector<'s, 't> {
         builder.end_start_tag()?;
         builder.end_element()?;
         self.push_holder(builder.finish()?, Locate::Namespace)
+    }
+
+    /// A parentless text node whose value is the zero-length string.
+    ///
+    /// §11.4: "It is possible to construct text nodes whose string value is
+    /// zero-length. A zero-length text node, when atomized, produces a
+    /// zero-length string. However, zero-length text nodes are ignored when
+    /// they appear in a sequence that is used to form the content of a node" —
+    /// so in a *sequence* (§11.4.2 `<xsl:text/>`, §11.4.3 `xsl:value-of`) such
+    /// a node is an item like any other: `count()` counts it, `text()` matches
+    /// it, it atomizes to the zero-length string, and it makes the initial
+    /// template's result non-empty (§2.4). Data Model §6.7.1 allows it only
+    /// without a parent ("If the parent of a text node is not empty, the Text
+    /// Node must not contain the zero-length string as its content"), so a
+    /// receiver that builds content drops it (§5.7.1, §5.7.2).
+    ///
+    /// Like a namespace node it does not go through the normalizer, which
+    /// drops zero-length text as content requires: it is built straight under
+    /// the holder (`BufferDocumentBuilder::empty_text`).
+    fn push_zero_length_text_node(&mut self) -> Result<(), XsltError> {
+        let mut builder = self.new_builder(GroupKind::Element)?;
+        builder.start_element(&Name::local(HOLDER), None, false)?;
+        builder.end_start_tag()?;
+        builder.empty_text()?;
+        builder.end_element()?;
+        self.push_holder(builder.finish()?, Locate::Child)
     }
 
     /// Finds the node a holder document was built around and appends it.
@@ -3307,11 +3798,9 @@ impl<'t> Receiver<'t> for SequenceCollector<'_, 't> {
             return nested.text(s, disable_escaping);
         }
         if s.is_empty() {
-            // An item of the sequence that no `BufferDocument` can hold: it is
-            // counted instead (`zero_length_text_nodes`). Inside a
-            // construction group, above, it is content, where §5.7.1 drops it.
-            self.zero_length_texts += 1;
-            return Ok(());
+            // Inside a construction group, above, it is content, where §5.7.1
+            // drops it; here it is an item of the sequence.
+            return self.push_zero_length_text_node();
         }
         let s = s.to_string();
         self.push_parentless(

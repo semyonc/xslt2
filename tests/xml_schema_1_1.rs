@@ -25,7 +25,7 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
+use xslt2::Arena;
 
 use xslt2::error::codes;
 use xslt2::{
@@ -172,7 +172,7 @@ fn run_with(version: XsdVersion, main: &str, source: &str, validation: SourceVal
             }
         }
     };
-    let arena = Bump::new();
+    let arena = Arena::new();
     let transformation = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver);
@@ -946,7 +946,7 @@ fn a_mismatched_location_is_passed_over_when_a_host_schema_has_the_namespace() {
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(MAIN)
         .expect("compiles");
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .transform_source(SOURCE, "<x/>")
@@ -1143,7 +1143,7 @@ fn qname_element_defaults_in_documents_result_documents_and_copies() {
         .with_resolver(Arc::clone(&resolver))
         .compile_uri(MAIN)
         .expect("compiles");
-    let arena = Bump::new();
+    let arena = Arena::new();
     let outcome = compiled
         .transformation(&arena, TransformOptions::default())
         .with_resolver(resolver)

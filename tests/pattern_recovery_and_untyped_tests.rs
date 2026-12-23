@@ -18,11 +18,11 @@ mod common;
 
 use std::sync::Arc;
 
-use bumpalo::Bump;
 use xsd_schema::document::{build_typed_document, BufferDocument, BufferDocumentOptions};
 use xsd_schema::namespace::NameTable;
 use xsd_schema::pipeline::load_and_process_schema;
 use xsd_schema::SchemaSet;
+use xslt2::Arena;
 
 use xslt2::error::codes;
 use xslt2::{Compiler, MemoryResolver, TransformOptions, XsltError, XsltFunctions};
@@ -48,7 +48,7 @@ fn run(body: &str, source: &str, strict: bool) -> Result<String, XsltError> {
     let compiled = Compiler::new(&names, &functions)
         .with_resolver(Arc::clone(&resolver))
         .compile_str(&sheet(body), "file:///recovery/main.xsl")?;
-    let arena = Bump::new();
+    let arena = Arena::new();
     let options = TransformOptions {
         strict_recoverable: strict,
         ..TransformOptions::default()
@@ -250,7 +250,7 @@ fn typed_schema() -> SchemaSet {
 #[test]
 fn a_prebuilt_typed_document_is_rejected_with_xtde1665() {
     let schema_set = typed_schema();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let functions = XsltFunctions::new();
     let compiled = Compiler::new(&schema_set.name_table, &functions)
         .compile_str(
@@ -261,7 +261,7 @@ fn a_prebuilt_typed_document_is_rejected_with_xtde1665() {
 
     let doc = build_typed_document(
         TYPED_XML.as_bytes(),
-        &arena,
+        arena.bump(),
         &schema_set,
         BufferDocumentOptions::default(),
     )
@@ -299,7 +299,7 @@ fn a_prebuilt_typed_document_is_rejected_with_xtde1665() {
 #[test]
 fn a_typed_node_parameter_is_rejected_with_xtde1665() {
     let schema_set = typed_schema();
-    let arena = Bump::new();
+    let arena = Arena::new();
     let functions = XsltFunctions::new();
     let compiled = Compiler::new(&schema_set.name_table, &functions)
         .compile_str(
@@ -313,7 +313,7 @@ fn a_typed_node_parameter_is_rejected_with_xtde1665() {
 
     let doc = build_typed_document(
         TYPED_XML.as_bytes(),
-        &arena,
+        arena.bump(),
         &schema_set,
         BufferDocumentOptions::default(),
     )
@@ -351,19 +351,21 @@ fn an_untyped_prebuilt_document_is_still_admitted() {
             "file:///recovery/main.xsl",
         )
         .expect("the stylesheet compiles");
-    let arena = Bump::new();
+    let arena = Arena::new();
     let run = compiled.transformation(&arena, TransformOptions::default());
     // A tree the host parsed into the run's arena itself, with its document
-    // base URI: what `DocumentStore::insert_ref` takes.
-    let mut doc =
-        BufferDocument::from_reader_default("<r><item>42</item></r>".as_bytes(), &arena, &names)
-            .expect("a plain parse");
-    doc.set_document_base_uri(Some(arena.alloc_str("file:///recovery/plain.xml")));
-    let doc: &BufferDocument<'_> = arena.alloc(doc);
+    // base URI: what `DocumentStore::insert` takes.
+    let mut doc = BufferDocument::from_reader_default(
+        "<r><item>42</item></r>".as_bytes(),
+        arena.bump(),
+        &names,
+    )
+    .expect("a plain parse");
+    doc.set_document_base_uri(Some(arena.bump().alloc_str("file:///recovery/plain.xml")));
     let id = run
         .store()
         .borrow_mut()
-        .insert_ref(doc, Some("file:///recovery/plain.xml"));
+        .insert(doc, Some("file:///recovery/plain.xml"));
     let outcome = run.transform_document(id).expect("an untyped tree is fine");
     assert_eq!(
         compiled

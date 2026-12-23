@@ -13,6 +13,18 @@ use crate::receiver::Nav;
 use crate::stylesheet::{attr_local, static_context_of, Module, StaticContextId};
 use crate::whitespace;
 
+/// Whether every function call in `expr` is bound to a built-in handle of the
+/// engine (see `CompiledExpr::builtin_calls_only`). Every node of the arena is
+/// looked at, so a call the evaluation never reaches counts too.
+fn builtin_calls_only(expr: &XPathExpr) -> bool {
+    expr.arena().iter().all(|(_, node)| match node {
+        xsd_schema::xpath::ast::AstNode::FunctionCall(call) => call
+            .function_handle
+            .is_some_and(|handle| handle.is_builtin()),
+        _ => true,
+    })
+}
+
 impl<'a, 'm, 't> Builder<'a, 'm, 't> {
     // ── Static contexts ──────────────────────────────────────────────────
 
@@ -224,7 +236,6 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
     ) -> Result<ExprId, XsltError> {
         let visible = self.visible_vars(ctx);
         let names: Vec<&str> = visible.iter().map(|(n, _)| n.as_str()).collect();
-        let vars: Vec<VarLocation> = visible.iter().map(|(_, l)| *l).collect();
         // A call to a function with no implementation needs no special case
         // here: with backwards-compatible behaviour the context's catalog
         // binds *the call* to §3.8's fallback error function (see
@@ -236,11 +247,26 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
                     format!("cannot compile the expression {source:?}: {e}"),
                 )
             })?;
+        // The slots the expression reads, by where their values are: an
+        // evaluation binds these and no other (`CompiledExpr`).
+        let (mut locals, mut globals) = (Vec::new(), Vec::new());
+        for (slot, (_, location)) in (0u32..).zip(&visible) {
+            if !expr.references_external_var(slot) {
+                continue;
+            }
+            match *location {
+                VarLocation::Local(index) => locals.push((slot, index)),
+                VarLocation::Global(index) => globals.push((slot, index)),
+            }
+        }
+        let builtin_calls_only = builtin_calls_only(&expr);
         self.exprs.push(CompiledExpr {
             expr,
             ctx,
-            vars,
+            locals: locals.into(),
+            globals: globals.into(),
             deferred: None,
+            builtin_calls_only,
         });
         Ok(ExprId(self.exprs.len() as u32 - 1))
     }
@@ -267,8 +293,10 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
         self.exprs.push(CompiledExpr {
             expr,
             ctx,
-            vars: Vec::new(),
+            locals: Box::default(),
+            globals: Box::default(),
             deferred: Some(XsltError::new(error.code, message)),
+            builtin_calls_only: false,
         });
         Ok(ExprId(self.exprs.len() as u32 - 1))
     }
@@ -309,6 +337,7 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
         } else {
             None
         };
+        let native = self.native_type(&text, &item, target, ctx);
         Ok(TypeCheck {
             text,
             test,
@@ -316,7 +345,85 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
             atomic,
             item_type: item,
             target,
+            native,
         })
+    }
+
+    /// The `as` type `text` (item type `item`, built-in atomic type `target`)
+    /// as a [`NativeType`], when it is one of its forms. Called after the
+    /// compiled test has accepted the text, so its syntax is valid.
+    fn native_type(
+        &self,
+        text: &str,
+        item: &str,
+        target: Option<XmlTypeCode>,
+        ctx: StaticContextId,
+    ) -> Option<NativeType> {
+        let occurrence = match whitespace::trim(text.get(item.len()..)?) {
+            "" => Occurrence::One,
+            "?" => Occurrence::Optional,
+            "*" => Occurrence::ZeroOrMore,
+            "+" => Occurrence::OneOrMore,
+            _ => return None,
+        };
+        // A name contains no whitespace, so the forms below are recognized
+        // with every whitespace character removed: `element( a )`.
+        let compact: String = item
+            .chars()
+            .filter(|&c| !whitespace::is_xml_whitespace(c))
+            .collect();
+        let sc = self.static_contexts.get(ctx);
+        // XPath 2.0 §2.1.1: the default element/type namespace "is used for
+        // any unprefixed QName appearing in a position where an element or
+        // type name is expected" — the `[xsl:]xpath-default-namespace`
+        // (§5.4.1); an unprefixed attribute name is in no namespace.
+        let expand = |name: &str, element: bool| -> Option<Option<(String, String)>> {
+            if name.is_empty() || name == "*" {
+                return Some(None);
+            }
+            let (prefix, local) = split_qname(name);
+            let uri = if !prefix.is_empty() {
+                sc.resolve_prefix(prefix)?
+            } else if element {
+                sc.xpath_default_namespace.clone()
+            } else {
+                String::new()
+            };
+            Some(Some((uri, local.to_string())))
+        };
+        // The argument of `form(…)`: one name, or nothing.
+        let argument = |form: &str| -> Option<String> {
+            compact
+                .strip_prefix(form)?
+                .strip_prefix('(')?
+                .strip_suffix(')')
+                .filter(|inner| !inner.contains([',', '(', ')']))
+                .map(str::to_string)
+        };
+        let item = match compact.as_str() {
+            "empty-sequence()" => {
+                return matches!(occurrence, Occurrence::One).then_some(NativeType {
+                    item: NativeItem::Empty,
+                    occurrence,
+                })
+            }
+            "item()" => NativeItem::AnyItem,
+            "node()" => NativeItem::AnyNode,
+            _ if !compact.contains('(') => match target {
+                Some(code) if code.is_atomic() || code == XmlTypeCode::AnyAtomicType => {
+                    NativeItem::Atomic(code)
+                }
+                _ => return None,
+            },
+            _ => {
+                if let Some(name) = argument("element") {
+                    NativeItem::Element(expand(&name, true)?)
+                } else {
+                    NativeItem::Attribute(expand(&argument("attribute")?, false)?)
+                }
+            }
+        };
+        Some(NativeType { item, occurrence })
     }
 
     /// Compiles a helper expression whose only variable is `$value`.
@@ -333,11 +440,16 @@ impl<'a, 'm, 't> Builder<'a, 'm, 't> {
                     format!("{what:?} is not a sequence type: {e}"),
                 )
             })?;
+        // `$value` is bound by the caller (`Transformation::apply_probe`),
+        // not from a frame.
+        let builtin_calls_only = builtin_calls_only(&expr);
         self.exprs.push(CompiledExpr {
             expr,
             ctx,
-            vars: Vec::new(),
+            locals: Box::default(),
+            globals: Box::default(),
             deferred: None,
+            builtin_calls_only,
         });
         Ok(ExprId(self.exprs.len() as u32 - 1))
     }
