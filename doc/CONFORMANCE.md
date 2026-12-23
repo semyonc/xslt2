@@ -8,10 +8,10 @@ and what "runnable" and "excluded" mean, are in the README's
 
 | Run | Pass | Runnable | Fail | harnessError | notImplemented | Excluded |
 |---|---:|---:|---:|---:|---:|---:|
-| basic | 5,770 | 5,792 | 17 | 3 | 2 | 64 |
-| basic, `icu-collation` | 5,772 | 5,792 | 17 | 3 | 0 | 64 |
-| schema-aware | 6,321 | 6,343 | 17 | 3 | 2 | 76 |
-| schema-aware, XML Schema 1.1 | 6,320 | 6,342 | 17 | 3 | 2 | 76 |
+| basic | 5,769 | 5,791 | 17 | 3 | 2 | 65 |
+| basic, `icu-collation` | 5,771 | 5,791 | 17 | 3 | 0 | 65 |
+| schema-aware | 6,320 | 6,342 | 17 | 3 | 2 | 77 |
+| schema-aware, XML Schema 1.1 | 6,319 | 6,341 | 17 | 3 | 2 | 77 |
 
 This document lists every case that does not pass and every case that is excluded, with the reason.
 
@@ -118,8 +118,25 @@ whatever `$encoding` says, and replaces bytes that are not UTF-8 with U+FFFD. §
 $encoding argument is used if present", and that octets which "cannot be decoded into Unicode characters using the
 specified encoding" are the error XTDE1190; `unparsed-text-available()` answers true for such a resource where it
 should answer false. A resolver hands the function text, not bytes, so the fix needs a new `Resolver` method; it is
-planned for a 0.1.x release. A resource with a byte order mark, or with an XML declaration that names its encoding,
+planned for a later release. A resource with a byte order mark, or with an XML declaration that names its encoding,
 is decoded correctly.
+
+### Two `xsl:call-template` errors are raised only when the call runs
+
+A stylesheet whose `xsl:call-template` names a template that does not exist, or gives no value for a required
+parameter of the template it calls, compiles; the error (XTSE0650, XTSE0690) is raised when the instruction is
+evaluated, with the right code, and never if it is not. Both are static errors (§10.1: "It is a static error if a
+stylesheet contains an xsl:call-template instruction whose name attribute does not match the name attribute of any
+xsl:template in the stylesheet"; §10.1.1 for the required parameter), and §2.9 says that "a static error must be
+signaled even if it occurs in a part of the stylesheet that is never evaluated".
+
+### Tunnel parameters reach the templates an attribute set calls
+
+An `xsl:call-template` or `xsl:apply-templates` inside an `xsl:attribute-set` passes on the tunnel parameters of the
+template that uses the attribute set. §10.1.2 gives such an instruction none of them: "otherwise (for example, if the
+instruction is within a global variable declaration, an attribute set declaration, or a stylesheet function), the
+base set is empty". A template called from an attribute set that declares a tunnel parameter with a default therefore
+gets the caller's value where it should get its default.
 
 ## Excluded cases
 
@@ -127,26 +144,28 @@ An excluded case is one whose expected result is wrong for a conformant XSLT 2.0
 specification leaves to the implementation. Every entry of `EXCLUDED` in
 [`tests/xslts/filter.rs`](https://github.com/semyonc/xslt2/blob/main/tests/xslts/filter.rs) quotes the text that makes
 it so. An exclusion applies only to a case the run would otherwise run, so the 13 schema-aware entries are "not run" in
-the basic runs; a basic run reports 64 exclusions, and each schema-aware run 76 (`strip-space-009` runs only with XML
+the basic runs; a basic run reports 65 exclusions, and each schema-aware run 77 (`strip-space-009` runs only with XML
 Schema 1.1, `regex-syntax-xslt20-0985` only without it).
 
 | Group | Basic | Schema-aware | Total |
 |---|---:|---:|---:|
 | XSLT 3.0 syntax or behaviour | 24 | 8 | 32 |
-| Results that XSLT 2.0 rules out | 6 | 4 | 10 |
+| Results that XSLT 2.0 rules out | 7 | 4 | 11 |
 | Regular expressions pinned to an older Unicode version | 32 | 0 | 32 |
 | Choices the specification leaves to the implementation | 2 | 1 | 3 |
-| **All** | **64** | **13** | **77** |
+| **All** | **65** | **13** | **78** |
 
 - **XSLT 3.0 syntax or behaviour** (32): the stylesheet uses XPath 3.0 operators (`!`, `||`), XSLT 3.0 instructions,
   declarations, attributes, functions or names (`xsl:mode`, `xsl:iterate`, `xsl:evaluate`, `expand-text`,
   `item-separator`, `html-version`, `current-output-uri()`, the `adaptive` output method, EQNames …), or the expected
   result is XSLT 3.0's: an XSLT 3.0 error code (XTTE0945, XTTE1535, XTDE3160), XSLT 3.0's `xsl:next-match` order, or
   the type annotations XSLT 3.0 keeps on the implicit result tree.
-- **Results that XSLT 2.0 rules out** (10): the expected result keeps whitespace that §4.2 strips from the stylesheet,
+- **Results that XSLT 2.0 rules out** (11): the expected result keeps whitespace that §4.2 strips from the stylesheet,
   drops whitespace that `xsl:text` (§11.4.2) or the source (§4.4, §6.6) contributes, keeps whitespace that §4.4 strips,
-  ignores XTDE0040 for an initial template the stylesheet does not have (§2.3), or expects an element validated through
-  its `xsi:type` where §19.2.1.1 requires XTTE1512.
+  ignores XTDE0040 for an initial template the stylesheet does not have (§2.3), expects an element validated through
+  its `xsi:type` where §19.2.1.1 requires XTTE1512, or expects 23 December 2026, 13:13, to be later than
+  `current-dateTime()` (`date-018`; §5.4.3.2 takes the current date and time from the run, so the expected result
+  was right only until that instant).
 - **Regular expressions pinned to an older Unicode version** (32): 29 `regex-classes` cases compare general categories
   with Unicode 3.1, 5.2 or 6.0 data, and three `regex-syntax-xslt20` cases expect `\w`, `\d` and `\c` as older
   Unicode or XML editions defined them; the regular-expression engine implements Unicode 18.0, and the Unicode version

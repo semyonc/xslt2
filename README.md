@@ -4,7 +4,7 @@
 runs them over XML documents, and serializes the results with the `xml`, `xhtml`, `html` and `text` output methods.
 It is built on [**xsd-schema**](https://github.com/semyonc/xsd-schema), an XML Schema 1.0 / 1.1 validator with an
 XPath 2.0 engine, which supplies the XPath evaluation, the data model and the validation. xsd-schema passes 39,461 of
-the 39,510 W3C XSD 1.0 tests, 2,313 of 2,319 XSD 1.1 tests and all 8,047 XQTS XPath 2.0 tests.
+the 39,510 W3C XSD 1.0 tests, 2,314 of 2,319 XSD 1.1 tests and all 8,047 XQTS XPath 2.0 tests.
 
 ## Install
 
@@ -248,16 +248,16 @@ test-set left out (`--skip unicode-90`):
 | | basic | basic, `icu-collation` | schema-aware | schema-aware, XML Schema 1.1 |
 |---|---:|---:|---:|---:|
 | XSLT 2.0-applicable | 6,619 | 6,619 | 6,619 | 6,619 |
-| excluded (documented) | 64 | 64 | 76 | 76 |
+| excluded (documented) | 65 | 65 | 77 | 77 |
 | not run (a dependency not satisfied) | 763 | 763 | 200 | 201 |
-| runnable | 5,792 | 5,792 | 6,343 | 6,342 |
-| pass | **5,770** | **5,772** | **6,321** | **6,320** |
+| runnable | 5,791 | 5,791 | 6,342 | 6,341 |
+| pass | **5,769** | **5,771** | **6,320** | **6,319** |
 | fail | 17 | 17 | 17 | 17 |
 | wrongError | 0 | 0 | 0 | 0 |
 | harnessError | 3 | 3 | 3 | 3 |
 | notImplemented (`XSLT2-NOTIMPL`) | 2 | 0 | 2 | 2 |
 | pass rate (pass / runnable) | 99.62% | 99.65% | 99.65% | 99.65% |
-| headline (basic profile, non-regex) | 4,295 / 4,313 = 99.58% | 4,297 / 4,313 = 99.63% | 4,279 / 4,297 = 99.58% | 4,279 / 4,297 = 99.58% |
+| headline (basic profile, non-regex) | 4,294 / 4,312 = 99.58% | 4,296 / 4,312 = 99.63% | 4,278 / 4,296 = 99.58% | 4,278 / 4,296 = 99.58% |
 | cases that need a schema-aware processor | — | — | 567 / 567 | 569 / 569 |
 
 - **Headline**: the runnable cases that need no optional feature (no schema-awareness, backwards compatibility or
@@ -269,7 +269,8 @@ test-set left out (`--skip unicode-90`):
   the web, and the 3 harness errors start the transformation at a node inside the source document, where the public
   API starts only at a document node. The 2 notImplemented cases use a UCA collation, which needs `icu-collation`.
 - **Excluded**: cases whose expected result is wrong for a conformant XSLT 2.0 processor (XSLT 3.0 syntax or
-  behaviour in a 2.0 stylesheet, results that §4.2, §4.4, §5.7.3 or §6.6 rule out), or pins a choice the specification
+  behaviour in a 2.0 stylesheet, results that §4.2, §4.4, §5.7.3 or §6.6 rule out, one result that was right only
+  until a date that has passed), or pins a choice the specification
   leaves to the implementation, including 32 regular-expression cases that pin an older Unicode version. Every entry
   of `EXCLUDED` in [`tests/xslts/filter.rs`](https://github.com/semyonc/xslt2/blob/main/tests/xslts/filter.rs) quotes the text that makes it so; the schema-aware runs add 12 schema-aware
   cases. [Conformance](https://github.com/semyonc/xslt2/blob/main/doc/CONFORMANCE.md#excluded-cases) groups them.
