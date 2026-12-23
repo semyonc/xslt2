@@ -7,15 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+## [0.2.0] - 2026-12-23
 
-- The document trees of a transformation are freed with its arena. The tables
-  each tree has on the heap were never freed: a process lost about two bytes
-  for each byte of input it transformed, and something for each stylesheet it
-  compiled. The `NameTable` still keeps every distinct name, prefix and
-  namespace URI it has seen, so a process that runs for a long time over
-  documents with ever new names has to renew it: see "Memory of a long-running
-  process" in `doc/LIMITS.md`.
+This release moves the processor to `xsd-schema` 0.4.1 and Rust 1.88, makes
+transformations faster, and frees the memory of a run. Three changes need
+attention in a program that upgrades: `CompiledStylesheet::transformation`
+takes an `xslt2::Arena` instead of a `bumpalo::Bump`; the implicit timezone of
+a transformation that sets none is UTC, not the host's local offset; and a
+schema-aware transformation gives the validation verdicts of `xsd-schema` 0.4
+(all three under *Changed*). The entries under *Performance* change no result.
+Of the XSLT 2.0 cases of the W3C test suite, 5,769 of 5,791 pass with a basic
+processor and 6,320 of 6,342 with a schema-aware one
+([Conformance](https://github.com/semyonc/xslt2/blob/main/doc/CONFORMANCE.md)).
 
 ### Changed
 
@@ -53,6 +56,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   standard says so, and nine more families of decimal digits number with
   `xsl:number` (Garay, Myanmar Pao, Myanmar Eastern Pwo Karen, Sunuwar, Gurung
   Khema, Kirat Rai, Outlined, Ol Onal, Tolong Siki).
+- The `icu-collation` feature is built on ICU4X 2.4 (was 1.5), the line
+  `regexml-fork` 0.4 uses, with CLDR 49 data: the UCA collations are those of
+  Unicode 18.0 (was 15.1). The `version` parameter of a UCA collation URI
+  accepts versions up to 18.0.0. Every parameter and `-u-` keyword honoured
+  before is honoured as before, `backwards` included.
+
+### Fixed
+
+- The document trees of a transformation are freed with its arena. The tables
+  each tree has on the heap were never freed: a process lost about two bytes
+  for each byte of input it transformed, and something for each stylesheet it
+  compiled. The `NameTable` still keeps every distinct name, prefix and
+  namespace URI it has seen, so a process that runs for a long time over
+  documents with ever new names has to renew it: see "Memory of a long-running
+  process" in `doc/LIMITS.md`.
+- A text node whose value is the zero-length string (`<xsl:text/>`,
+  `<xsl:value-of select="''"/>`) is kept as an item of a sequence (XSLT 2.0
+  §11.4). It was lost when the sequence became a value: in a variable or
+  parameter with `as`, and in the result of a stylesheet function. So
+  `<xsl:variable name="v" as="text()"><xsl:text/></xsl:variable>` raised
+  XTTE0570, and `count()` of such a value was one short for each such node.
+  The node is now counted, matches `text()`, has no parent and atomizes to
+  the zero-length string. In the content of a node it is dropped as before
+  (§5.7.1, §5.7.2). Eight cases of the W3C suite pass with it
+  (`construct-node-018`, `-019`, `-020`, `function-1009`, `match-249`,
+  `match-251`, `message-0304`, `select-2303`).
+
+### Performance
+
+- Every result tree and every temporary tree costs at least about 5.6 KB of
+  the transformation's arena instead of about 116 KB: `xsd-schema` builds a
+  document in pages of 256 nodes instead of 4,096. 1,000 one-element result
+  documents use 5.6 MB instead of 115.6 MB, and 10,000 about 56 MB instead of
+  1.2 GB.
 - Writing a result costs less. The start tags of a final result tree go to the
   tree builder whole, with names interned when the stylesheet is compiled, and
   the serializer writes names and values without copying them first. An
@@ -62,17 +99,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   little.
 - `xsl:copy` of an element into a result tree no longer works out a base URI
   the copy does not keep, which took time proportional to the element's depth.
-- Requires `xsd-schema` 0.3.1 or later for documents built in pages of 256
-  nodes instead of 4,096. Every result tree and every temporary tree now costs
-  at least about 5.6 KB of the transformation's arena instead of about 116 KB:
-  1,000 one-element result documents use 5.6 MB instead of 115.6 MB, and
-  10,000 about 56 MB instead of 1.2 GB.
-
-- The `icu-collation` feature is built on ICU4X 2.4 (was 1.5), the line
-  `regexml-fork` 0.4 uses, with CLDR 49 data: the UCA collations are those of
-  Unicode 18.0 (was 15.1). The `version` parameter of a UCA collation URI
-  accepts versions up to 18.0.0. Every parameter and `-u-` keyword honoured
-  before is honoured as before, `backwards` included.
 - XPath expressions are evaluated in dynamic contexts kept for the whole
   transformation (`XPathSession`, new in `xsd-schema` 0.4.1), one for each
   level of evaluations inside evaluations (a stylesheet function, a key, a
@@ -143,20 +169,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `count()` of a path costs about 50 fewer instructions and no allocation; a
   stylesheet that counts and tests paths takes about 22 % fewer instructions
   and half the allocations in its transform phase.
-
-### Fixed
-
-- A text node whose value is the zero-length string (`<xsl:text/>`,
-  `<xsl:value-of select="''"/>`) is kept as an item of a sequence (XSLT 2.0
-  §11.4). It was lost when the sequence became a value: in a variable or
-  parameter with `as`, and in the result of a stylesheet function. So
-  `<xsl:variable name="v" as="text()"><xsl:text/></xsl:variable>` raised
-  XTTE0570, and `count()` of such a value was one short for each such node.
-  The node is now counted, matches `text()`, has no parent and atomizes to
-  the zero-length string. In the content of a node it is dropped as before
-  (§5.7.1, §5.7.2). Eight cases of the W3C suite pass with it
-  (`construct-node-018`, `-019`, `-020`, `function-1009`, `match-249`,
-  `match-251`, `message-0304`, `select-2303`).
 
 ## [0.1.0] - 2026-10-31
 
@@ -278,5 +290,6 @@ Known issue: `unparsed-text()` ignores its `$encoding` argument and decodes a
 resource without a byte order mark or an XML declaration as UTF-8
 ([Conformance](https://github.com/semyonc/xslt2/blob/main/doc/CONFORMANCE.md#known-bugs-no-test-case-exercises)).
 
-[Unreleased]: https://github.com/semyonc/xslt2/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/semyonc/xslt2/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/semyonc/xslt2/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/semyonc/xslt2/releases/tag/v0.1.0
