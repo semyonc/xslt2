@@ -785,9 +785,9 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "regexml-fork"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad7c3c06e36e680aa5061f01918383f17783386455c57da52d9b3db470b87d8"
+checksum = "af4b63f1a86f6356b1a3829eb47c7c49516808e661bbb88a1e6cf9c6c17b2799"
 dependencies = [
  "ahash",
  "enum_dispatch",
@@ -1147,7 +1147,6 @@ dependencies = [
  "cfg-if",
  "once_cell",
  "rustversion",
- "serde",
  "wasm-bindgen-macro",
  "wasm-bindgen-shared",
 ]
@@ -1237,9 +1236,9 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xsd-schema"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4768d9f62158bfa363d4282406640139a2dada753eec1f4f336346db236a9380"
+checksum = "0a6f4874e4836ad324c2f0efbbbbca8905a87319ef8f41ddf2fb06083ea65237"
 dependencies = [
  "ahash",
  "base64",

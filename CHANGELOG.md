@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can share an arena only if every stylesheet lives as long as the arena:
   otherwise make one for each run.
 
-- Requires `xsd-schema` 0.4.0 and `regexml-fork` 0.4, and with them Rust 1.88
+- Requires `xsd-schema` 0.4.1 and `regexml-fork` 0.4.1, and with them Rust 1.88
   (was 1.85). `xsd-schema` 0.4 changes some validation verdicts where 0.3
   accepted what XML Schema refuses, or refused what it allows; its
   [upgrade guide](https://github.com/semyonc/xsd-schema/blob/main/doc/UPGRADING_0_4.md)
